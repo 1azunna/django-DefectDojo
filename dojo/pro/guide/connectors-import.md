@@ -2064,10 +2064,10 @@ page, no paging), `unique_id_from_tool` the finding ID. Reference for behaviour 
   "..."` pair (an echoed `GET /orgs` answer).
 - Connectors saved before 3.6.0 (`pro_connectors` 0015 kept label, location and secret; their Organization Token was
   in the dropped `Tool_Configuration` and is gone; options are empty): sync and Discover are refused until the
-  organization is chosen ("Set the Organization ID on the connector's edit page (or leave it blank for every
-  organization the API token can access) and save it before the connector can run.", nothing sent); the edit form asks
+  organization is chosen ("Set the Organization ID on the connector's edit page (or tick All organizations for
+  every organization the API token can access) and save it before the connector can run.", nothing sent); the edit form asks
   for it ("Not set for this connector yet: choose a value.", through the new `FieldSpec.ask_if_missing`, read in
-  `UpstreamConnectorForm`), and saving it, blank included, is the choice. A location 0015 copied blank, or a move to
+  `UpstreamConnectorForm`); since the review follow-ups (2026-12-09) a blank Organization ID is saved only with the "All organizations" box ticked (`FieldSpec.blank_choice_label`; an ID with the box is refused too), so saving the form for another reason never chooses every organization. A location 0015 copied blank, or a move to
   another host, needs the secret again (the framework's rule). Their records have no `ORG_ID`, so a sync finds the
   asset in the pinned organization or searches every organization; Discover then sets the attributes. The first native
   sync reimports into the record's existing "Cobalt.io API Import" test: its keys are the same finding IDs, so a Pro
@@ -2076,7 +2076,7 @@ page, no paging), `unique_id_from_tool` the finding ID. Reference for behaviour 
 - Not built: endpoints or locations from `affected_targets` (the old importer added them; here they are in the
   description only), `last_status_update` from the log, labels, attachments, pentests as records, and a separate Test
   Connection button (Discover's token proof runs in Celery).
-- Tests: `unittests/pro/test_connectors_cobalt.py` (46) and the changed retired-keys check in
+- Tests: `unittests/pro/test_connectors_cobalt.py` (50, with `CobaltReviewFollowupsTest`) and the changed retired-keys check in
   `unittests/pro/test_connectors_upstream.py`.
 
 ## Edgescan connector
