@@ -10,6 +10,7 @@ exceptions. Every test lists at page size 2, so the two-page issues fixture (tot
 """
 from __future__ import annotations
 
+import base64
 import json
 import logging
 from datetime import time
@@ -46,6 +47,10 @@ ISSUES = f"{API}/issues/search"
 HOTSPOTS = f"{API}/hotspots/search"
 ISSUE_PARAMS = {"components": PROJECT, "types": ALL_TYPES, "resolved": "false", "ps": 2}
 HOTSPOT_PARAMS = {"project": PROJECT, "status": "TO_REVIEW", "ps": 2}
+VERSION_URL = f"{API}/server/version"
+CURRENT_VERSION = "10.6.0.92116"  # what the default preamble's api/server/version answers
+BEARER = f"Bearer {TOKEN}"
+BASIC = "Basic " + base64.b64encode(f"{TOKEN}:".encode()).decode()  # SonarQube's legacy token auth: token, no password
 CMD = "Change this code to not construct the OS command from user-controlled data."  # issue 0001, BLOCKER
 NPE = 'A "NullPointerException" could be thrown; "name" is nullable here.'  # issue 0002, MAJOR, CONFIRMED
 LITERAL = 'Define a constant instead of duplicating this literal "id" 3 times.'  # issue 0003, MINOR
@@ -75,8 +80,10 @@ class SonarQubeFake:
 
     """A table of expected GET requests, each answered once in order of match."""
 
-    def __init__(self, expected, token=TOKEN):
-        self.expected = list(expected)
+    def __init__(self, expected, token=TOKEN, preamble=None):
+        # The run's preamble: the version probe and the Bearer credential check (default_preamble). Every entry, the
+        # preamble's included, must be requested exactly once; preamble=[] for a run that contacts nobody.
+        self.expected = [*(default_preamble() if preamble is None else preamble), *expected]
         self.token = token
         self.made = []
         self.unexpected = []
@@ -90,8 +97,10 @@ class SonarQubeFake:
         for idx, entry in enumerate(self.expected):
             if idx in used:
                 continue
+            auth = entry.get("auth", "bearer")
+            wanted = {"bearer": f"Bearer {self.token}", "basic": BASIC, None: None}[auth]
             if ((entry["url"], _params(entry.get("params"))) == (call["url"], call["params"])
-                    and call["method"] == "GET" and call["auth"] == f"Bearer {self.token}"
+                    and call["method"] == "GET" and call["auth"] == wanted
                     and call["json"] is None and call["data"] is None and call["allow_redirects"] is False):
                 self.made.append((idx, call))
                 return response(entry.get("response"), entry.get("status", 200), entry.get("headers"),
@@ -104,13 +113,22 @@ class SonarQubeFake:
         test.assertEqual(sorted(i for i, _c in self.made), list(range(len(self.expected))))
 
 
-def get(url, params=None, data=None, status=200, headers=None, raw=None):
+def get(url, params=None, data=None, status=200, headers=None, raw=None, auth="bearer"):
     return {"url": url, "params": params, "response": load(data) if isinstance(data, str) else data,
-            "status": status, "headers": headers, "raw": raw}
+            "status": status, "headers": headers, "raw": raw, "auth": auth}
 
 
-def validate(data="authentication_validate.json", status=200):
-    return get(f"{API}/authentication/validate", None, data, status)
+def validate(data="authentication_validate.json", status=200, auth="bearer"):
+    return get(f"{API}/authentication/validate", None, data, status, auth=auth)
+
+
+def server_version(version=CURRENT_VERSION, status=200):
+    """api/server/version answers plain text and needs no credentials: the probe sends none."""
+    return get(VERSION_URL, None, None, status, {"Content-Type": "text/plain"}, raw=version.encode(), auth=None)
+
+
+def default_preamble():
+    return [server_version(), validate()]
 
 
 def components(**extra):
@@ -178,7 +196,7 @@ class SonarQubeDiscoveryTest(SonarQubeWorldMixin, DojoTestCase):
 
     def test_discovery_lists_projects_across_pages_with_attributes(self):
         connector = self.make_sonarqube()
-        op = self.run_operation(connector, OperationType.DISCOVER, SonarQubeFake([validate(), *components()]))
+        op = self.run_operation(connector, OperationType.DISCOVER, SonarQubeFake(components()))
 
         self.assertEqual(op.status, OperationStatus.SUCCESS, op.errors)
         self.assertEqual(op.summary["visible"], 3)
@@ -193,7 +211,9 @@ class SonarQubeDiscoveryTest(SonarQubeWorldMixin, DojoTestCase):
     def test_invalid_token_fails_discovery_and_writes_no_record(self):
         connector = self.make_sonarqube()
         op = self.run_operation(connector, OperationType.DISCOVER,
-                                SonarQubeFake([validate("authentication_invalid.json")]))
+                                SonarQubeFake([validate("authentication_invalid.json"),
+                                               validate("authentication_invalid.json", auth="basic")],
+                                              preamble=[server_version()]))
 
         self.assertEqual(op.status, OperationStatus.FAILED)
         self.assertEqual(op.errors, [("SonarQube did not accept the token. Generate a new user token and save it on "
@@ -449,8 +469,10 @@ class SonarQubeConfigurationTest(PinnedRulesListenerMixin, PinnedMfaClockMixin, 
 
         connector = self.make_sonarqube(location="https://sonarcloud.io", organization="mock-org")
         cloud = "https://sonarcloud.io/api"
+        # SonarQube Cloud is not probed for a server version: Bearer and the current parameters
         fake = SonarQubeFake([get(f"{cloud}/authentication/validate", None, "authentication_validate.json"),
-                              *[dict(e, url=e["url"].replace(API, cloud)) for e in components(organization="mock-org")]])
+                              *[dict(e, url=e["url"].replace(API, cloud)) for e in components(organization="mock-org")]],
+                             preamble=[])
         op = self.run_operation(connector, OperationType.DISCOVER, fake)
         self.assertEqual(op.status, OperationStatus.SUCCESS, op.errors)
         self.assertEqual(connector.records.count(), 3)
@@ -494,7 +516,7 @@ class SonarQubeConfigurationTest(PinnedRulesListenerMixin, PinnedMfaClockMixin, 
                 self.assertEqual(self.client.get(reverse("pro_connectors_upstream_new",
                                                          kwargs={"key": "sonarqube"})).status_code, 200)
                 # A run attributed to a user who may not import into the asset contacts nobody and imports nothing
-                fake = SonarQubeFake([])
+                fake = SonarQubeFake([], preamble=[])
                 op = self.run_operation(connector, OperationType.SYNC, fake, user=self.outsider)
                 self.assertEqual(op.errors, [(f"Alpha rbac={rbac}: pro-outsider is not allowed to import findings into "
                                               f"Alpha rbac={rbac}.")])
@@ -536,7 +558,7 @@ class SonarQubeEgressTest(SonarQubeWorldMixin, DojoTestCase):
             with self.subTest(operation=operation):
                 if operation == OperationType.SYNC:
                     self.mapped(connector)
-                fake = SonarQubeFake([])
+                fake = SonarQubeFake([], preamble=[])
                 op = self.run_operation(connector, operation, fake)
                 self.assertEqual(op.status, OperationStatus.FAILED)
                 self.assertTrue(op.errors[0].startswith("The location was refused:"), op.errors)
@@ -601,7 +623,7 @@ class RetiredSonarQubeConnectorTest(PinnedRulesListenerMixin, PinnedMfaClockMixi
         self.assertEqual(self.connector.label, "Legacy SonarQube")
 
     def test_sync_before_the_issue_types_are_chosen_contacts_nobody_and_changes_nothing(self):
-        fake = SonarQubeFake([])
+        fake = SonarQubeFake([], preamble=[])
         op = self.run_operation(self.connector, OperationType.SYNC, fake)
 
         self.assertEqual(op.status, OperationStatus.FAILED)
@@ -754,7 +776,7 @@ class SonarQubeUntrustedDataTest(SonarQubeWorldMixin, DojoTestCase):
                 fake = SonarQubeFake([get(ISSUES, {**ISSUE_PARAMS, "p": 1}, {"errors": [{"msg": "slow down"}]}, 429,
                                           {"Retry-After": value})])
                 op = self.run_operation(connector, OperationType.SYNC, fake)
-                self.assertEqual(len(fake.made), 1)
+                self.assertEqual(len(fake.made), 3)  # the version probe, the credential check, one 429
                 self.assertEqual(len(op.errors), 1)
                 self.assertIn("Rate limit exceeded", op.errors[0])
                 self.assertEqual(op.summary["deferred"], 1)
@@ -788,7 +810,7 @@ class SonarQubeHardeningTest(SonarQubeWorldMixin, DojoTestCase):
     def test_discovery_over_the_project_cap_fails_and_writes_nothing(self):
         connector = self.make_sonarqube()
         with patch("dojo.pro.connectors.fetchers.sonarqube.MAX_PROJECTS", 2):
-            op = self.run_operation(connector, OperationType.DISCOVER, SonarQubeFake([validate(), *components()]))
+            op = self.run_operation(connector, OperationType.DISCOVER, SonarQubeFake(components()))
         self.assertEqual(op.status, OperationStatus.FAILED)
         self.assertIn("more than 2 projects", op.errors[0])
         self.assertEqual(connector.records.count(), 0)
@@ -798,8 +820,8 @@ class SonarQubeHardeningTest(SonarQubeWorldMixin, DojoTestCase):
         page1 = load("components_page1.json")
         page1["components"][1]["key"] = 12
         page1["components"][0]["name"] = ["Alpha"]
-        fake = SonarQubeFake([validate(), get(f"{API}/components/search", {"qualifiers": "TRK", "ps": 2, "p": 1},
-                                              page1), components()[1]])
+        fake = SonarQubeFake([get(f"{API}/components/search", {"qualifiers": "TRK", "ps": 2, "p": 1}, page1),
+                              components()[1]])
         op = self.run_operation(connector, OperationType.DISCOVER, fake)
         self.assertEqual(op.status, OperationStatus.SUCCESS, op.errors)
         records = {r.vendor_id: r.vendor_name for r in connector.records.all()}
@@ -812,7 +834,7 @@ class SonarQubeHardeningTest(SonarQubeWorldMixin, DojoTestCase):
             with self.subTest(stored=stored):
                 connector.options = {**connector.options, "issue_types": stored}
                 connector.save(update_fields=["options"])
-                fake = SonarQubeFake([])
+                fake = SonarQubeFake([], preamble=[])
                 op = self.run_operation(connector, OperationType.SYNC, fake)
                 self.assertEqual(op.status, OperationStatus.FAILED)
                 self.assertIn("Choose the Security Issue Types", op.errors[0])
@@ -854,3 +876,145 @@ class SonarQubeAccessTest(PinnedRulesListenerMixin, PinnedMfaClockMixin, SeededB
                 self.assertEqual((UpstreamConnector.objects.count(), UpstreamOperation.objects.count()), before)
                 connector.refresh_from_db()
                 self.assertEqual(connector.label, f"SonarQube {rbac}")
+
+
+LEGACY_ISSUE_PARAMS = {"componentKeys": PROJECT, "types": ALL_TYPES, "resolved": "false", "ps": 2}
+LEGACY_HOTSPOT_PARAMS = {"projectKey": PROJECT, "status": "TO_REVIEW", "ps": 2}
+
+
+def pulls(*, legacy=False, auth="bearer"):
+    """A full pull of PROJECT: both issue pages and the hotspot page, with the parameters and scheme a server takes."""
+    issue_params, hotspot_params = (LEGACY_ISSUE_PARAMS, LEGACY_HOTSPOT_PARAMS) if legacy else (ISSUE_PARAMS,
+                                                                                                HOTSPOT_PARAMS)
+    return [get(ISSUES, {**issue_params, "p": 1}, "issues_page1.json", auth=auth),
+            get(ISSUES, {**issue_params, "p": 2}, "issues_page2.json", auth=auth),
+            get(HOTSPOTS, {**hotspot_params, "p": 1}, "hotspots_page1.json", auth=auth)]
+
+
+class SonarQubeServerVersionTest(SonarQubeWorldMixin, DojoTestCase):
+
+    """
+    Owner decision 2026-12-09: SonarQube Server before 10.2 (and before 10.0) works too. The run reads api/server/version
+    once; before 10.2 it sends componentKeys / projectKey, before 10.0 the token as HTTP Basic user with no password.
+    """
+
+    def sync(self, connector, table, preamble):
+        op = self.run_operation(connector, OperationType.SYNC, SonarQubeFake(table, preamble=preamble))
+        self.assertEqual(op.status, OperationStatus.SUCCESS, op.errors)
+        return op
+
+    def assert_full_pull(self, product):
+        self.assertEqual(set(self.findings(product)), {"mock-issue-0001", "mock-issue-0002", "mock-issue-0003",
+                                                       "hotspot:mock-hotspot-0001"})
+
+    def test_sonarqube_9_9_lts_gets_basic_token_auth_and_the_legacy_parameters(self):
+        connector = self.make_sonarqube()
+        op = self.run_operation(connector, OperationType.DISCOVER, SonarQubeFake(
+            [dict(e, auth="basic") for e in components()],
+            preamble=[server_version("9.9.4.87374"), validate(auth="basic")]))
+        self.assertEqual(op.status, OperationStatus.SUCCESS, op.errors)
+        self.assertEqual(connector.records.count(), 3)
+
+        product = Product.objects.create(name="Alpha Service", prod_type=self.prod_type, description="a")
+        services.map_record(connector.records.get(vendor_id=PROJECT), product=product)
+        op = self.sync(connector, pulls(legacy=True, auth="basic"),
+                       [server_version("9.9.4.87374"), validate(auth="basic")])
+        self.assertEqual(op.findings_new, 4)
+        self.assert_full_pull(product)
+
+    def test_sonarqube_10_0_and_10_1_get_bearer_and_the_legacy_parameters(self):
+        for version in ("10.0.0.68432", "10.1.0.73491"):
+            with self.subTest(version=version):
+                connector = self.make_sonarqube(label=f"SonarQube {version}")
+                product = self.mapped(connector, name=f"Alpha {version}")
+                self.sync(connector, pulls(legacy=True), [server_version(version), validate()])
+                self.assert_full_pull(product)
+
+    def test_sonarqube_10_2_and_later_get_bearer_and_the_current_parameters(self):
+        for version in ("10.2.0.77647", "10.8.1.101195", "2025.1.0.102418", "25.1.0.102122"):
+            with self.subTest(version=version):
+                connector = self.make_sonarqube(label=f"SonarQube {version}")
+                product = self.mapped(connector, name=f"Alpha {version}")
+                self.sync(connector, pulls(), [server_version(version), validate()])
+                self.assert_full_pull(product)
+
+    def test_the_version_is_read_once_per_run(self):
+        connector = self.make_sonarqube(issue_types=["VULNERABILITY", "BUG", "CODE_SMELL"])
+        product = self.mapped(connector)
+        beta = UpstreamRecord.objects.create(connector=connector, vendor_id="mock-project-beta",
+                                             vendor_name="Beta Library")
+        services.map_record(beta, product=Product.objects.create(name="Beta", prod_type=self.prod_type,
+                                                                 description="b"))
+        empty_beta = load("issues_empty.json")
+        # One probe and one credential check in the preamble serve both records: a second would be unexpected
+        self.sync(connector, [*pulls(legacy=True)[:2],
+                              get(ISSUES, {**LEGACY_ISSUE_PARAMS, "componentKeys": "mock-project-beta", "p": 1},
+                                  empty_beta)],
+                  [server_version("10.1.0.73491"), validate()])
+        self.assertEqual(len(self.findings(product)), 3)
+
+    def test_refused_bearer_falls_back_to_basic_and_neither_scheme_is_logged(self):
+        records = []
+
+        class Keep(logging.Handler):
+            def emit(self, record):
+                records.append(record)
+
+        handler = Keep(level=logging.DEBUG)
+        loggers = [logging.getLogger(), logging.getLogger("dojo")]
+        for logger in loggers:
+            logger.addHandler(handler)
+        try:
+            ops = []
+            # A 401 and an answer of "not valid" are both a refusal; an unknown version tries Bearer first
+            for refusal, version in ((validate("error_unauthorized.json", 401), server_version("10.4.1.88267")),
+                                     (validate("authentication_invalid.json"), server_version("", status=404))):
+                with self.subTest(refusal=refusal["status"]):
+                    connector = self.make_sonarqube(label=f"SonarQube {refusal['status']}")
+                    product = self.mapped(connector, name=f"Alpha {refusal['status']}")
+                    ops.append(self.sync(connector, pulls(auth="basic"), [version, refusal, validate(auth="basic")]))
+                    self.assert_full_pull(product)
+            # Both schemes refused: the token is refused, nothing is pulled
+            connector = self.make_sonarqube(label="SonarQube refused")
+            self.mapped(connector, name="Alpha refused")
+            op = self.run_operation(connector, OperationType.SYNC, SonarQubeFake([], preamble=[
+                server_version("10.4.1.88267"), validate("error_unauthorized.json", 401),
+                validate("error_unauthorized.json", 401, auth="basic")]))
+            ops.append(op)
+        finally:
+            for logger in loggers:
+                logger.removeHandler(handler)
+
+        self.assertEqual(op.status, OperationStatus.FAILED)
+        self.assertEqual(op.errors, [("SonarQube did not accept the token. Generate a new user token and save it on "
+                                      "the connector.")])
+        self.assertTrue(op.summary["auth_refused"])
+        logged = "\n".join(logging.Formatter().format(r) for r in records)
+        self.assertIn("dojo.pro.connectors.services", {r.name for r in records})
+        shown = json.dumps([[o.errors, o.warnings, o.summary] for o in ops])
+        for secret in (TOKEN, BASIC.split()[1], BASIC, BEARER):
+            self.assertNotIn(secret, logged)
+            self.assertNotIn(secret, shown)
+
+    def test_a_rejected_current_parameter_is_retried_with_the_legacy_one(self):
+        connector = self.make_sonarqube(issue_types=["HOTSPOT"])
+        product = self.mapped(connector)
+        rejected = get(HOTSPOTS, {**HOTSPOT_PARAMS, "p": 1},
+                       {"errors": [{"msg": "Either 'projectKey' or 'hotspots' must be provided"}]}, 400)
+        # The version probe fails, so the run starts with the current parameters
+        self.sync(connector, [rejected, pulls(legacy=True)[2]], [server_version("", status=500), validate()])
+        self.assertEqual(set(self.findings(product)), {"hotspot:mock-hotspot-0001"})
+
+    def test_items_of_another_project_fail_the_record_and_change_nothing(self):
+        # A server that ignores the project parameter answers with every project's issues
+        connector = self.make_sonarqube(issue_types=["VULNERABILITY", "BUG", "CODE_SMELL"])
+        product = self.mapped(connector)
+        self.sync(connector, issues(), None)
+        page = load("issues_page1.json")
+        page["issues"][1]["project"] = "mock-project-beta"
+        op = self.run_operation(connector, OperationType.SYNC, SonarQubeFake(
+            [get(ISSUES, {**ISSUE_PARAMS, "p": 1}, page)]))
+        self.assertEqual(op.status, OperationStatus.FAILED)
+        self.assertIn("SonarQube returned an issue of another project", op.errors[0])
+        self.assertEqual((op.findings_new, op.findings_closed), (0, 0))
+        self.assertEqual(len(self.findings(product, active=True)), 3)

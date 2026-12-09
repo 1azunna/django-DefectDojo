@@ -6,24 +6,38 @@ report per record: the project's unresolved issues of the selected types (``api/
 and its hotspots still to review (``api/hotspots/search``, ``status=TO_REVIEW``), each item tagged with its kind and
 the server root for permalinks; ``dojo.pro.connectors.parsers.sonarqube`` turns it into findings.
 
-Every request goes through ``base.get_json`` with a bearer token (SonarQube Server and SonarQube Cloud both accept
-it), so the token never follows a redirect to another host. A page that fails, is not JSON or lacks its list raises,
+Every request goes through ``base.get_json``, so the token never follows a redirect to another host. SonarQube Server
+before 10.2 works too (owner decision 2026-12-09): a run first reads ``api/server/version`` once (plain text, no
+credentials sent, redirects not followed; SonarQube Cloud is not probed). Before 10.0 the token goes as the HTTP Basic
+user name with an empty password, SonarQube's legacy token scheme (the 9.9 docs document no bearer scheme, and a header
+an old server ignores would leave the run anonymous); from 10.0, or when the version is unknown, the run tries the
+bearer scheme and falls back to Basic when ``api/authentication/validate`` refuses it (401, or ``valid`` not true).
+Before 10.2 the searches name the project with ``componentKeys`` (issues) and ``projectKey`` (hotspots), from 10.2
+with ``components`` and ``project``; a first page that answers 400 to the current name is asked again with the legacy
+one. An item of another project fails the record (a server that ignored the project parameter). A page that fails, is not JSON or lacks its list raises,
 so the record's import never runs and nothing is closed. SonarQube answers at most 10,000 results per search; a
 larger total fails the record with a message to narrow the Security Issue Types (owner answer VC8, 2026-11-03). A 429
 with a Retry-After of at most RETRY_AFTER_MAX seconds is retried up to MAX_RETRIES times within the run's budget;
 otherwise it raises RateLimited and the framework defers the rest of the run.
 
 API reference: https://docs.sonarsource.com/sonarqube-server/latest/extension-guide/web-api/ (bearer tokens),
+https://docs.sonarsource.com/sonarqube-server/10.0/extension-guide/web-api/ and
+https://docs.sonarsource.com/sonarqube/9.9/extension-guide/web-api/ (the token as Basic user, empty password),
+https://docs.sonarsource.com/sonarqube-server/10.2/extension-guide/web-api/ (accessed 2026-12-09; ``componentKeys``
+"deprecated since 10.2", the 10.2 rename to ``components``),
 https://docs.sonarsource.com/sonarqube-cloud/advanced-setup/web-api/ (SonarQube Cloud, 429 rate limit), and the
 web service definitions in https://github.com/SonarSource/sonarqube (server/sonar-webserver-webapi: issue/ws and
 hotspot/ws SearchAction), accessed 2026-12-08.
 """
 from __future__ import annotations
 
+import base64
+import re
 import time
 import urllib.parse
 from typing import TYPE_CHECKING
 
+from django.conf import settings
 from django.utils.translation import gettext as _
 
 from dojo.pro.connectors.fetchers.base import (
@@ -56,6 +70,12 @@ ISSUE_TYPES = ("VULNERABILITY", "BUG", "CODE_SMELL")  # the order they are reque
 HOTSPOT = "HOTSPOT"
 KNOWN_TYPES = (*ISSUE_TYPES, HOTSPOT)
 SONARCLOUD_HOSTS = ("sonarcloud.io",)
+BEARER_SINCE = (10, 0)  # before it, the token goes as the Basic user name
+CURRENT_PARAMS_SINCE = (10, 2)  # before it, componentKeys / projectKey
+ISSUE_PROJECT_PARAM = {False: "components", True: "componentKeys"}  # keyed by "legacy"
+HOTSPOT_PROJECT_PARAM = {False: "project", True: "projectKey"}
+VERSION_RE = re.compile(r"\d{1,5}(?:\.\d{1,12}){0,4}")
+VERSION_MAX_BYTES = 64
 
 TOKEN_REFUSED = _("SonarQube did not accept the token. Generate a new user token and save it on the connector.")
 NO_ISSUE_TYPES = _("Choose the Security Issue Types on the connector's edit page before it can sync.")
@@ -97,15 +117,68 @@ def _retry_after(exc: RateLimited) -> float | None:
     return retry_after_seconds(exc, RETRY_AFTER_MAX)
 
 
+def parse_version(text) -> tuple[int, int] | None:
+    """(major, minor) of an api/server/version answer such as ``9.9.4.87374``, or None when it is not a version."""
+    if not isinstance(text, str) or not VERSION_RE.fullmatch(text.strip()):
+        return None
+    parts = [int(p) for p in text.strip().split(".")]
+    return parts[0], (parts[1] if len(parts) > 1 else 0)
+
+
+def auth_header(secret: str, scheme: str) -> str:
+    """The Authorization value; ``basic`` is the token as user name with an empty password."""
+    if scheme == "basic":
+        return "Basic " + base64.b64encode(f"{secret}:".encode()).decode("ascii")
+    return f"Bearer {secret}"
+
+
 class SonarQubeFetcher(Fetcher):
 
     def __init__(self, ctx):
         super().__init__(ctx)
         self.server = sonarqube_server(ctx.location)
         self.api = f"{self.server}{API_SUFFIX}"
-        self.headers = {"Authorization": f"Bearer {ctx.secret}", "Accept": "application/json"}
+        self.headers = self._headers("bearer")
         self.organization = str((ctx.options or {}).get("organization") or "").strip()
         self._first_project_page = None
+        self.version = None  # (major, minor) once read, None when unknown
+        self.legacy = {"issues": False, "hotspots": False}  # True: the pre-10.2 parameter names
+        self._negotiated = False
+
+    def _headers(self, scheme: str) -> dict:
+        return {"Authorization": auth_header(self.ctx.secret, scheme), "Accept": "application/json"}
+
+    def _read_version(self) -> tuple[int, int] | None:
+        """api/server/version, plain text and public: no credentials are sent and no redirect is followed."""
+        if is_sonarcloud(self.server):
+            return None
+        timeout = getattr(settings, "REQUESTS_TIMEOUT", 30)
+        resp = self.ctx.session.request("GET", f"{self.api}/server/version", headers={"Accept": "text/plain"},
+                                        timeout=timeout, allow_redirects=False)
+        if resp.status_code != 200:
+            return None
+        return parse_version(resp.content[:VERSION_MAX_BYTES].decode("ascii", "replace"))
+
+    def _credentials_valid(self, scheme: str) -> bool:
+        self.headers = self._headers(scheme)
+        try:
+            verdict = self._get("/authentication/validate")
+        except AuthError:
+            return False
+        return verdict.get("valid") is True
+
+    def _negotiate(self) -> None:
+        """Once per run: the server version, the parameter names it takes and the token scheme it accepts."""
+        if self._negotiated:
+            return
+        self.version = self._read_version()
+        legacy = self.version is not None and self.version < CURRENT_PARAMS_SINCE
+        self.legacy = {"issues": legacy, "hotspots": legacy}
+        old = self.version is not None and self.version < BEARER_SINCE
+        schemes = ("basic",) if old else ("bearer", "basic")
+        if not any(self._credentials_valid(scheme) for scheme in schemes):
+            raise AuthError(TOKEN_REFUSED)
+        self._negotiated = True
 
     def _get(self, path: str, params=None) -> dict:
         attempt = 0
@@ -178,6 +251,34 @@ class SonarQubeFetcher(Fetcher):
         except ValueError as exc:
             raise FetchError(str(exc)) from None
 
+    def _search(self, kind: str, project_param: dict, record: RecordView, params: dict, label: str):
+        """
+        One project's issues or hotspots. The parameter naming the project follows the server version; a first page
+        that answers 400 to the current name is asked again with the legacy one (and the run keeps it).
+        """
+        noun = "issues" if kind == "issues" else "hotspots"
+        while True:
+            legacy = self.legacy[kind]
+            pages = self._pages(f"/{kind}/search", {project_param[legacy]: record.vendor_id, **params}, kind,
+                                record_label=label, noun=noun)
+            yielded = 0
+            try:
+                for item in pages:
+                    project = item.get("project")
+                    if project is not None and project != record.vendor_id:
+                        msg = _("SonarQube returned %(kind)s of another project (%(project)s) for %(record)s.") % {
+                            "kind": _("an issue") if kind == "issues" else _("a hotspot"),
+                            "project": _text(project)[:200] or "?", "record": label}
+                        raise FetchError(msg)
+                    yielded += 1
+                    yield item
+            except FetchError as exc:
+                if exc.status != 400 or yielded or legacy:
+                    raise
+                self.legacy[kind] = True
+            else:
+                return
+
     def _org_params(self, organization: str = "") -> dict:
         org = organization or self.organization
         if not org and is_sonarcloud(self.server):
@@ -187,9 +288,7 @@ class SonarQubeFetcher(Fetcher):
     # the fetcher contract
 
     def check(self) -> CheckResult:
-        verdict = self._get("/authentication/validate")
-        if verdict.get("valid") is not True:
-            raise AuthError(TOKEN_REFUSED)
+        self._negotiate()
         params = {"qualifiers": "TRK", **self._org_params()}
         first = self._get("/components/search", {**params, "p": 1, "ps": PAGE_SIZE})
         total = self._total(first)
@@ -225,18 +324,18 @@ class SonarQubeFetcher(Fetcher):
         if types is None:
             raise FetchError(NO_ISSUE_TYPES)
         org = self._org_params(record.vendor_key_2.strip())
+        self._negotiate()
         label = record.vendor_name or record.vendor_id
         buffer = ReportBuffer(label)
         try:
             if issue_types := [t for t in ISSUE_TYPES if t in types]:
-                params = {"components": record.vendor_id, "types": ",".join(issue_types), "resolved": "false", **org}
-                for issue in self._pages("/issues/search", params, "issues", record_label=label, noun="issues"):
+                params = {"types": ",".join(issue_types), "resolved": "false", **org}
+                for issue in self._search("issues", ISSUE_PROJECT_PARAM, record, params, label):
                     self._check_key(issue, "issue")
                     buffer.add_json_item({**issue, "dd_kind": "issue", "dd_server": self.server})
             if HOTSPOT in types:
-                params = {"project": record.vendor_id, "status": "TO_REVIEW", **org}
-                for hotspot in self._pages("/hotspots/search", params, "hotspots", record_label=label,
-                                           noun="hotspots"):
+                params = {"status": "TO_REVIEW", **org}
+                for hotspot in self._search("hotspots", HOTSPOT_PROJECT_PARAM, record, params, label):
                     self._check_key(hotspot, "hotspot")
                     buffer.add_json_item({**hotspot, "dd_kind": "hotspot", "dd_server": self.server})
         except BaseException:
