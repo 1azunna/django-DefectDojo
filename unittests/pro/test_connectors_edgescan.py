@@ -983,6 +983,20 @@ class RetiredEdgescanConnectorTest(PinnedRulesListenerMixin, PinnedMfaClockMixin
         self.assertEqual(op.status, OperationStatus.FAILED)
         self.assertIn("Edgescan returned a vulnerability of another asset", op.errors[0])
 
+    def test_discovery_keeps_a_record_of_several_assets_while_each_is_listed(self):
+        """A record saved before 3.6.0 for "60, 61" is present while Discover lists 60 and 61, missing without one."""
+        UpstreamRecord.objects.filter(pk=self.record.pk).update(vendor_id="60, 61")
+        partly = UpstreamRecord.objects.create(connector=self.connector, vendor_id="60,63", vendor_name="Partly",
+                                               state=RecordState.GOOD)
+        back = UpstreamRecord.objects.create(connector=self.connector, vendor_id="61,62", vendor_name="Back",
+                                             state=RecordState.MISSING)
+        op = self.run_operation(self.connector, OperationType.DISCOVER, EdgescanFake(all_assets()))
+        self.assertEqual(op.status, OperationStatus.SUCCESS, op.errors)
+        states = dict(self.connector.records.filter(pk__in=[self.record.pk, partly.pk, back.pk])
+                      .values_list("vendor_id", "state"))
+        self.assertEqual(states, {"60, 61": RecordState.GOOD, "60,63": RecordState.MISSING,
+                                  "61,62": RecordState.GOOD})
+
     def test_moving_the_location_to_another_host_needs_the_secret_again(self):
         self.client.force_login(self.admin)
         url = reverse("pro_connectors_upstream_edit", kwargs={"cid": self.connector.id})
@@ -1051,3 +1065,80 @@ class EdgescanSecretLeakTest(EdgescanWorldMixin, DojoTestCase):
         self.assertNotIn(TOKEN_REFUSED, op.errors)
         self.assertIn("Rate limit exceeded", op.errors[0])
         self.assertFalse(op.summary.get("auth_refused"))
+
+
+class EdgescanRunWideListingTest(EdgescanWorldMixin, DojoTestCase):
+
+    """
+    The Edgescan review's follow-ups: a sync lists the assets once and reuses them across records, and a token
+    revoked part-way through still fails the run as refused, never a record as gone.
+    """
+
+    def three_records(self, connector, ids=("60", "61", "62"), suffix=""):
+        names = {"60": "Alpha Web", "61": "Beta Net", "62": "Gamma App", "63": "Delta Api"}
+        return [self.mapped(connector, name=names[i] + suffix, attributes={}, vendor_id=i) for i in ids]
+
+    def test_assets_are_listed_once_per_run(self):
+        connector = self.make_edgescan()
+        self.three_records(connector)
+        fake = EdgescanFake([
+            assets(), get(VULNS, vuln_params(asset="60"), "vulnerabilities_empty.json"),
+            get(VULNS, vuln_params(asset="61"), "vulnerabilities_empty.json"),
+            assets("assets_page2.json", offset=2), get(VULNS, vuln_params(asset="62"), "vulnerabilities_empty.json")])
+        op = self.run_operation(connector, OperationType.SYNC, fake)
+        self.assertEqual(op.status, OperationStatus.SUCCESS, op.errors)
+        self.assertEqual(op.records_processed, 3)
+        self.assertEqual([c["url"] for _i, c in fake.made], [ASSETS, VULNS, VULNS, ASSETS, VULNS])
+
+    def test_a_403_for_a_later_record_fails_the_run_as_a_refused_token(self):
+        cases = {
+            "vulnerabilities": (("60", "61"), [get(VULNS, vuln_params(asset="61"), "error_forbidden.json", 403)]),
+            "assets": (("60", "62"), [assets("error_forbidden.json", 403, offset=2)]),
+        }
+        for name, (ids, later) in cases.items():
+            with self.subTest(name):
+                UpstreamRecord.objects.all().delete()
+                connector = self.make_edgescan(label=f"Edgescan {name}")
+                self.three_records(connector, ids, suffix=f" ({name})")
+                op = self.run_operation(connector, OperationType.SYNC, EdgescanFake([
+                    assets(), get(VULNS, vuln_params(asset="60"), "vulnerabilities_empty.json"), *later]))
+                self.assertEqual(op.status, OperationStatus.FAILED)
+                self.assertEqual(op.errors, [TOKEN_REFUSED])
+                self.assertTrue(op.summary["auth_refused"])
+                self.assertEqual(set(connector.records.values_list("state", flat=True)), {RecordState.GOOD})
+
+    def test_every_asset_listing_must_prove_the_token_on_its_first_page(self):
+        """A listing that broke is listed again from its first page, which must name an asset like the first did."""
+        connector = self.make_edgescan()
+        self.three_records(connector, ("62", "63"))
+        op = self.run_operation(connector, OperationType.SYNC, EdgescanFake([
+            assets(), assets(status=500, offset=2), assets("assets_anonymous.json")]))
+        self.assertEqual(op.status, OperationStatus.FAILED)
+        self.assertEqual(op.errors[-1], TOKEN_REFUSED)
+        self.assertTrue(op.summary["auth_refused"])
+        self.assertEqual(set(connector.records.values_list("state", flat=True)), {RecordState.GOOD})
+
+    def test_a_zero_cwe_is_no_cwe(self):
+        connector = self.make_edgescan()
+        product = self.mapped(connector)
+        op = self.sync_page(connector, vuln_page(first_item(cwes=["CWE-0", "CWE-000", "CWE-89"]),
+                                                 first_item(id=21590, cwes=["CWE-0"])))
+        self.assertEqual(op.status, OperationStatus.SUCCESS, op.errors)
+        found = self.findings(product, active=True)
+        self.assertEqual(found[V1].cwe, 89)
+        self.assertEqual(found["21590"].cwe, 0)
+
+    def test_discovery_and_records_agree_on_the_largest_asset_id(self):
+        connector = self.make_edgescan()
+        largest, too_large = 10**12 - 1, 10**12
+        page_ = {"total": 2, "count": 2, "assets": [{"id": largest, "name": "Largest"},
+                                                     {"id": too_large, "name": "Too large"}]}
+        op = self.run_operation(connector, OperationType.DISCOVER, EdgescanFake([assets(page_)]))
+        self.assertEqual(op.status, OperationStatus.SUCCESS, op.errors)
+        self.assertEqual(list(connector.records.values_list("vendor_id", flat=True)), [str(largest)])
+        product = Product.objects.create(name="Largest", prod_type=self.prod_type, description="l")
+        services.map_record(connector.records.get(), product=product)
+        op = self.run_operation(connector, OperationType.SYNC, EdgescanFake([
+            assets(page_), get(VULNS, vuln_params(asset=str(largest)), "vulnerabilities_empty.json")]))
+        self.assertEqual(op.status, OperationStatus.SUCCESS, op.errors)
+        self.assertEqual(self.findings(product), {})

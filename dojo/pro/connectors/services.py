@@ -1251,6 +1251,17 @@ def _run_asset_sync(op: UpstreamOperation, connector: UpstreamConnector, spec: C
     op.records_processed = processed
 
 
+def _all_parts_listed(spec: ConnectorSpec, key: tuple[str, str], seen: set) -> bool:
+    """
+    A record whose vendor ID names several of the tool's IDs (``spec.vendor_id_parts_separator``) and Discover listed
+    each of them, with the same second key: the record is present though Discover never lists it as a whole.
+    """
+    if not spec.vendor_id_parts_separator or spec.vendor_id_parts_separator not in key[0]:
+        return False
+    parts = [part.strip() for part in key[0].split(spec.vendor_id_parts_separator)]
+    return all(part and (part, key[1]) in seen for part in parts)
+
+
 def _run_sync(op: UpstreamOperation, connector: UpstreamConnector, spec: ConnectorSpec) -> None:
     if spec.engine == Engine.ASSETS or spec.connector_type == ConnectorType.ASSETS:
         _run_asset_sync(op, connector, spec)
@@ -1314,7 +1325,12 @@ def _run_discovery(op: UpstreamOperation, connector: UpstreamConnector, spec: Co
 
     threshold = now - (spec.missing_grace or timedelta(0))
     for key, record in existing.items():
-        if key not in seen and record.state == RecordState.GOOD:
+        if key not in seen and _all_parts_listed(spec, key, seen):
+            record.last_seen = now
+            if record.state == RecordState.MISSING:
+                record.state = RecordState.GOOD
+            updated.append(record)
+        elif key not in seen and record.state == RecordState.GOOD:
             if spec.key_2_pins_within_key_1 and key[1] and (key[0], "") in seen:
                 continue  # pinned to a second key (a version) of a record Discover still lists
             if record.last_seen is None or record.last_seen <= threshold:

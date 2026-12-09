@@ -2116,7 +2116,7 @@ vector, endpoints from `location`, tags from `asset_tags`. Reference for behavio
   the caller (`api/v1/users.json`, which the XSOAR integration calls, is an account user listing whose permission is
   not documented), so the proof is the asset listing itself: the first `GET /api/v1/assets.json` page of the run must
   be a well-formed listing (an object with an `assets` list of objects and a non-negative integer `total`) holding at
-  least one asset with an Edgescan ID (an integer 1..10^12, not a bool). A 401, a 403 (Edgescan answers every
+  least one asset with an Edgescan ID (an integer 1..10^12 - 1, not a bool). A 401, a 403 (Edgescan answers every
   unauthorized action with 403), a malformed first page or one with no usable asset (as a server answering a caller
   it does not know with empty lists would give) is an AuthError: "Edgescan did not accept the API token. Create a new
   API token (Account settings > API tokens in Edgescan) and save it on the connector." Nothing is then pulled,
@@ -2195,6 +2195,24 @@ vector, endpoints from `location`, tags from `asset_tags`. Reference for behavio
   authentication, and a separate Test Connection button (Discover's token proof runs in Celery).
 - Tests: `unittests/pro/test_connectors_edgescan.py` (44) and the rewritten retired-catalog check in
   `unittests/pro/test_connectors_upstream.py`.
+- Review follow-ups (2026-12-09), commit `fix(pro): Edgescan lists assets once per run, refuses a token revoked
+  mid-run, keeps multi-asset records present (review follow-ups)`:
+  - The proof holds for every asset listing, not only the run's first: each listing's first page must name a usable
+    asset, or the run fails with the token message (never RecordGone, so no record goes MISSING because a revoked
+    token is answered with an empty list). A 403 that is not rate-limited on any later request (an asset page or a
+    record's vulnerabilities) is the token message too, an AuthError that ends the run.
+  - A sync lists the assets once: the listing is read only as far as the records need (a record whose assets were
+    already named makes no asset request) and the IDs it named are kept for the run, so a run costs at most one pass
+    over the listing instead of one per record; each record is still checked against it (RecordGone when the whole
+    listing does not name one of its assets). A listing that fails is dropped and read again from its first page,
+    which proves the token again, by the next record that needs an asset not yet named.
+  - Discover: a record keyed by several assets ("60,61", saved before 3.6.0) is present while Discover lists each of
+    them; it is never marked MISSING then, and one already MISSING comes back GOOD. Framework hook
+    `ConnectorSpec.vendor_id_parts_separator` (Edgescan sets `","`; read by `services._all_parts_listed` in Discover,
+    the counterpart of `key_2_pins_within_key_1`); a record with a part Discover does not list goes MISSING as before.
+  - IDs: `parsers.edgescan.ID_MAX` is 10^12 - 1 and the fetcher's `ID_DIGITS` is derived from it (12), so Discover
+    never creates a record (an asset ID of 10^12) that the sync would refuse as unusable.
+  - CWE: `CWE-0` (any number of zeros) is no CWE and is left out; the finding's CWE is the first `CWE-<n>` with n > 0.
 
 ## Later connectors
 

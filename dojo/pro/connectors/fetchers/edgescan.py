@@ -12,11 +12,18 @@ into findings. A vulnerability that closes leaves the listing, so the reimport c
 
 Authentication is Edgescan's API token in the ``X-API-TOKEN`` header, with ``Accept: application/json``, on every
 request. Edgescan documents no endpoint that names the caller, and an anonymous caller could be answered with an empty
-list, so the token is proven by the asset listing itself: before anything else is read or written, its first page must
-be a well-formed listing that holds at least one asset with an Edgescan ID. A 401, a 403 (Edgescan's "Unauthorized"),
-a malformed first page or one with no usable asset is TOKEN_REFUSED, so nothing is pulled, nothing closed, and
-Discover marks nothing missing; a rate-limited 403 defers the run instead. A token that is not visible ASCII of at most
+list, so the token is proven by the asset listing itself: before anything else is read or written, the first page of
+every asset listing must be a well-formed listing that holds at least one asset with an Edgescan ID. A 401, a 403
+(Edgescan's "Unauthorized"), a malformed first page or one with no usable asset is TOKEN_REFUSED, so nothing is pulled,
+nothing closed, and Discover marks nothing missing; a rate-limited 403 defers the run instead. A 403 (not rate-limited)
+on any later request, an asset page or a record's vulnerabilities, is TOKEN_REFUSED too: a token revoked part-way
+through a sync fails the run as refused, never a record as gone. A token that is not visible ASCII of at most
 SECRET_MAX characters is refused before it is sent.
+
+A sync lists the assets once: the listing is read only as far as the records need (record by record, in the order the
+sync takes them) and what it has named is kept for the rest of the run, so each record is still checked against the
+assets the token can see without paging the listing again. A listing that fails is dropped; the next record that needs
+an asset not yet named lists again from the first page, which must prove the token again.
 
 Every request goes through ``base.get_json`` (no redirect to another host) and only to the configured server: the
 connector pages by its own ``l`` (limit), ``o`` (offset) and ``s[id]=asc`` (a stable order) up to the listing's
@@ -59,7 +66,7 @@ from dojo.pro.connectors.fetchers.base import (
     https_root,
     retry_after_seconds,
 )
-from dojo.pro.connectors.parsers.edgescan import FIELDS, OPEN, finding_key, is_edgescan_id
+from dojo.pro.connectors.parsers.edgescan import FIELDS, ID_MAX, OPEN, finding_key, is_edgescan_id
 from dojo.pro.connectors.registry import DiscoveredRecord
 
 if TYPE_CHECKING:
@@ -72,7 +79,7 @@ MAX_VULNERABILITIES = 10_000
 MAX_RETRIES = 2
 MAX_RECORD_ASSETS = 50  # asset IDs one record (saved before upstream 3.6.0) may name
 SECRET_MAX = 900  # characters, as the Secret field allows
-ID_DIGITS = 12
+ID_DIGITS = len(str(ID_MAX))  # 12: a record's asset ID parses only where is_edgescan_id (Discover) accepts it
 NAME_MAX = 200
 ACCEPT = "application/json"
 ASSETS_PATH = "/api/v1/assets.json"
@@ -137,8 +144,11 @@ class EdgescanFetcher(Fetcher):
     def __init__(self, ctx):
         super().__init__(ctx)
         self.api = edgescan_server(ctx.location)
-        self._proven = False
         self._assets: list[DiscoveredRecord] | None = None
+        # The run's asset listing, read only as far as the records need: its generator, and the asset IDs it named
+        self._listing = None
+        self._listing_done = False
+        self._listed: set[int] = set()
 
     def _call(self, path: str, params: dict):
         """
@@ -164,6 +174,8 @@ class EdgescanFetcher(Fetcher):
                 msg = _("Authentication failed (%(status)s).") % {"status": exc.status or 401}
                 raise AuthError(msg, status=exc.status) from None
             except FetchError as exc:
+                if exc.status == 403:  # Edgescan's "Unauthorized" (a rate-limited 403 was RateLimited above)
+                    raise AuthError(TOKEN_REFUSED, status=403) from None
                 if exc.status and exc.status >= 400:
                     msg = _("Edgescan answered %(path)s with HTTP %(status)s.") % {"path": path, "status": exc.status}
                 else:
@@ -231,39 +243,35 @@ class EdgescanFetcher(Fetcher):
                 "some out. Use a token of a user who can see fewer assets.") % {"max": MAX_ASSETS}
         return FetchError(msg)
 
-    def _prove_on(self, items: list) -> None:
-        """The proof: the first asset page of the run names at least one asset with an Edgescan ID."""
-        if not self._proven:
-            if not any(is_edgescan_id(item.get("id")) for item in items):
-                raise AuthError(TOKEN_REFUSED)
-            self._proven = True
-
     def _asset_listing(self):
         """
-        The usable assets as (id, name), the token proven on the first page of the run. TOKEN_REFUSED for a malformed
+        The usable assets as (id, name), the token proven on this listing's first page. TOKEN_REFUSED for a malformed
         token (nothing sent), a 401 or 403, or a first page that is malformed or names no usable asset.
         """
         if not token_ok(self.ctx.secret):
             raise AuthError(TOKEN_REFUSED)
-        proving = not self._proven
+        proven = []
+
+        def prove(items):
+            # Every listing's first page, not only the run's first: a token revoked since must not pass as no asset
+            if not any(is_edgescan_id(item.get("id")) for item in items):
+                raise AuthError(TOKEN_REFUSED)
+            proven.append(True)
+
         listing = self._pages(ASSETS_PATH, {}, "assets", cap=MAX_ASSETS, too_many=self._too_many_assets,
-                              on_first_page=self._prove_on)
+                              on_first_page=prove)
         while True:
             try:
                 item = next(listing)
             except StopIteration:
-                if proving and not self._proven:
+                if not proven:
                     raise AuthError(TOKEN_REFUSED) from None  # an empty listing proves nothing
                 return
             except RateLimited:
                 raise  # a rate-limited 403 defers the run; it says nothing about the token
             except (AuthError, MalformedResponse) as exc:
-                if proving and not self._proven:
+                if not proven:
                     raise AuthError(TOKEN_REFUSED, status=exc.status) from None
-                raise
-            except FetchError as exc:
-                if proving and not self._proven and exc.status == 403:
-                    raise AuthError(TOKEN_REFUSED, status=403) from None
                 raise
             if is_edgescan_id(item.get("id")):
                 yield item["id"], _text(item.get("name"), NAME_MAX) or str(item["id"])
@@ -289,12 +297,26 @@ class EdgescanFetcher(Fetcher):
         return records
 
     def _locate(self, asset_ids: list[int]) -> None:
-        """Find every asset the record names in the listing (stopping once all are seen); RecordGone for one missing."""
-        wanted = set(asset_ids)
-        for asset_id, _name in self._asset_listing():
+        """
+        Find every asset the record names in the run's listing, reading it further only while one is not yet named
+        (never past what this record needs); RecordGone for one the whole listing does not name.
+        """
+        wanted = set(asset_ids) - self._listed
+        while wanted and not self._listing_done:
+            if self._listing is None:
+                self._listing = self._asset_listing()
+            try:
+                asset_id, _name = next(self._listing)
+            except StopIteration:
+                self._listing_done = True
+                break
+            except BaseException:
+                self._listing = None  # a broken listing is read again from its first page, which proves again
+                raise
+            self._listed.add(asset_id)
             wanted.discard(asset_id)
-            if not wanted:
-                return
+        if not wanted:
+            return
         msg = _("Edgescan has no asset %(asset)s.") % {"asset": ", ".join(str(i) for i in sorted(wanted))}
         raise RecordGone(msg)
 

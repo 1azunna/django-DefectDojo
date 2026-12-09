@@ -41,7 +41,7 @@ DATE_MAX = 64
 SCORE_MAX = 1_000  # risk and threat are small integers (1-5 in the guide); anything larger is dropped
 LIST_MAX = 50
 VECTOR_MAX = 117
-ID_MAX = 10**12  # Edgescan IDs are integers; a larger one is not an ID this connector accepts
+ID_MAX = 10**12 - 1  # Edgescan IDs are integers; one of more than 12 digits is not an ID this connector accepts
 CWE_ID = re.compile(r"CWE-([0-9]{1,7})")
 CVE_ID = re.compile(r"CVE-[0-9]{4}-[0-9]{4,19}")
 
@@ -96,13 +96,16 @@ def finding_key(item) -> str:
 
 
 def cwes(value) -> list[int]:
-    """The CWE numbers of the strings ``CWE-<n>`` in a list (at most LIST_MAX are read); anything else is left out."""
+    """
+    The CWE numbers of the strings ``CWE-<n>`` in a list (at most LIST_MAX are read); anything else, and CWE-0 (no CWE:
+    0 is the Finding column's "none"), is left out.
+    """
     if not isinstance(value, list):
         return []
     found = []
     for entry in value[:LIST_MAX]:
         match = CWE_ID.fullmatch(entry.strip()) if isinstance(entry, str) else None
-        if match and int(match.group(1)) not in found:
+        if match and int(match.group(1)) > 0 and int(match.group(1)) not in found:
             found.append(int(match.group(1)))
     return found
 

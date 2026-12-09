@@ -153,6 +153,10 @@ class ConnectorSpec:
     asset_sync_help: object = _("Update the mapped assets from %(tool)s.")
     # A record with a second key (a version) stays present while Discover lists a record with its first key alone
     key_2_pins_within_key_1: bool = False
+    # A record whose vendor ID joins several of the tool's IDs with this separator (Edgescan records saved before
+    # upstream 3.6.0: "60,61") is present while Discover lists every part: never marked missing, and brought back
+    # from missing. Discover itself only lists single IDs, so such a record is never created anew.
+    vendor_id_parts_separator: str = ""
     # The parser sets each finding's active/verified from the vendor's status: the first import does not force both on
     parser_sets_status: bool = False
 
@@ -1007,6 +1011,7 @@ SUPPORTED: dict[str, ConnectorSpec] = {spec.key: spec for spec in (
                         empty_report=b"[]", file_name="edgescan.json"),
         ),
         record_key=KeySpec(_("Asset ID"), _("The Edgescan asset to import open vulnerabilities from.")),
+        vendor_id_parts_separator=",",  # "60,61": a record saved before 3.6.0 naming several assets
     ),
     ConnectorSpec(
         key="sonarqube",
