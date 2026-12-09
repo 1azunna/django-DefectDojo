@@ -188,7 +188,7 @@ that have no page of their own are in [1.8](#18-feature-flags-without-a-page-of-
 | Settings | Operations › Celery Status | `/ui/settings/celery-status` | `celery_status` | OSS-equivalent | OSS `celery_status` (nav:400), superuser | — | — |
 | Settings | License & Support › License Manager | `/ui/license` | — | Not applicable | — | — | It manages the vendor's licence and quotas. This fork has no licence. |
 | Settings | License & Support › Version Manager | `/ui/version` | — | Not applicable | — | — | It is the vendor's update channel. The fork follows upstream releases. |
-| Settings | License & Support › Support (and the airgapped variant) | `/ui/cloud/support` | `support_hub`, `support_hub_airgapped` | Not applicable | the fork links the OSS `support` page (nav:405) | PROG:171 | Pro's customer support portal (requests, voting). |
+| Settings | License & Support › Support (and the airgapped variant) | `/ui/cloud/support` | `support_hub`, `support_hub_airgapped` | Not applicable | none: the OSS `support` page and the "License & Support" nav group are removed (owner decision 2026-12-09) | PROG:171 | Pro's customer support portal (requests, voting). |
 
 ### 1.8 Off-nav pages, cross-cutting UI and flags that change behaviour
 
@@ -790,12 +790,28 @@ RBAC switch-over (answers to the RBAC build plan, 2026-11-20):
   rule authors choose the topic, and the connection's IAM policy (`sns:Publish` on the intended topic ARNs, as the
   form recommends) limits where it can publish. No code change.
 
+## Owner answers (2026-12-09)
+
+- **No OSS Support page in the fork.** The `support` route, view, template (`dojo/templates/dojo/support.html`), its
+  only image and its `.sp` styles are removed; each touched OSS file keeps a one-line `Pro:` marker
+  (`dojo/home/urls.py`, `dojo/home/views.py`, `dojo/static/dojo/css/dojo.css`, `unittests/test_os_message.py`,
+  `tests/dashboard_test.py`). The Pro sidebar's "License & Support" group goes too: its only item was that page.
+  `/support` answers 404 and nothing links to or reverses `support`.
+- **The retired "SonarQube API Import" dedupe line stays.** Approved as built: the `Pro:` line in the
+  `settings.dist.py` Pro dedupe block keeps `unique_id_from_tool` for that scan type. No code change.
+- **SonarQube Server before 10.2 and before 10.0 is supported.** One `api/server/version` read per run; before 10.2
+  `componentKeys` / `projectKey`, from 10.2 `components` / `project` (a 400 on the current name retries the legacy
+  one); before 10.0 the token as HTTP Basic user with an empty password, from 10.0 bearer with a Basic fallback when
+  bearer is refused. connectors-import.md "SonarQube connector".
+- **Black Duck review follow-ups (non-blocking) built.** Caps count the items returned as well as `totalCount`;
+  a score integer too large for a float is dropped; the bearer token must be 1-8,192 visible ASCII characters.
+
 ## Owner answers (2026-12-08)
 
 - **Account menu: no "Get Pro" and no "Book a Pro demo" item.** The OSS item "Get Pro from $100/mo" behind
   `SHOW_PLG_LINK` is removed from `dojo/templates/base.html`; upstream 3.6.0's "Book a Pro demo" replacement is not
   added. One `{# Pro: owner decision 2026-12-08, no Get Pro / Book a Pro demo item #}` marker keeps the next merge
-  resolving the same way. The unlinked OSS `support` page is left as it is.
+  resolving the same way. The OSS `support` page was left as it was then; it is removed since 2026-12-09 (below).
 
 - **Connectors retired by upstream 3.6.0 come back as native Pro connectors.** SonarQube, Black Duck, Bugcrowd,
   Cobalt.io and Edgescan are rebuilt one slice at a time as native fetchers (`Engine.FETCH`) under
