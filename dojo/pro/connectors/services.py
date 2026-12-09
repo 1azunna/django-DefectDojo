@@ -970,7 +970,7 @@ def _run_fetch_sync(op: UpstreamOperation, connector: UpstreamConnector, spec: C
 
     records = list(
         syncable_records(connector)
-        .order_by(F("last_synced_at").asc(nulls_first=True))
+        .order_by(F("last_synced_at").asc(nulls_first=True), "id")  # id: a stable order among ties
         .select_related("product", "engagement")
         .prefetch_related("tests__test"),
     )

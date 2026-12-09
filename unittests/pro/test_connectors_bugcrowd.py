@@ -1020,3 +1020,29 @@ class RetiredBugcrowdConnectorTest(PinnedRulesListenerMixin, PinnedMfaClockMixin
         self.client.post(url, {**data, "secret": TOKEN.replace("exampleusr", "otheruser1")})
         self.connector.refresh_from_db()
         self.assertEqual(self.connector.location, "https://bc-proxy.example.com")
+
+
+class SyncOrderTest(BugcrowdWorldMixin, DojoTestCase):
+
+    """Records never synced (or synced at the same moment) run in a stable order: oldest record first."""
+
+    def test_records_with_the_same_last_sync_run_in_id_order(self):
+        connector = self.make_bugcrowd()
+        alpha = self.mapped(connector)
+        beta_record = UpstreamRecord.objects.create(connector=connector, vendor_id="beta-api", vendor_name="Beta API")
+        services.map_record(beta_record, product=Product.objects.create(name="Beta", prod_type=self.prod_type,
+                                                                        description="b"))
+        alpha_record = UpstreamRecord.objects.get(connector=connector, vendor_id=PROGRAM)
+        self.assertLess(alpha_record.id, beta_record.id)
+        # Rewriting the older row moves it behind the newer one in the table, so an unordered tie lists beta first
+        UpstreamRecord.objects.filter(pk=alpha_record.pk).update(vendor_name="Alpha Web", last_synced_at=None)
+        empty = {"data": [], "included": [], "meta": {"total_hits": 0}}
+        fake = BugcrowdFake([organizations(), *lookup(), *lookup(),
+                             get(SUBMISSIONS, submission_params(1), empty),
+                             get(SUBMISSIONS, {**submission_params(1), "filter[program]": "beta-api"}, empty)])
+        op = self.run_operation(connector, OperationType.SYNC, fake)
+
+        self.assertEqual(op.status, OperationStatus.SUCCESS, op.errors)
+        programs = [c["params"]["filter[program]"][0] for _i, c in fake.made if c["url"] == SUBMISSIONS]
+        self.assertEqual(programs, ["alpha-web", "beta-api"])
+        self.assertEqual(self.findings(alpha), {})
