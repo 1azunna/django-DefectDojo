@@ -6,24 +6,26 @@ Records are the assets the API token can see (``GET /api/v1/assets.json``), as o
 Edgescan asset and creates a Record for each one"), keyed by the asset ID as records saved before upstream 3.6.0 are
 (such a record may name several asset IDs separated by commas, as the removed importer allowed). A sync finds the
 record's assets by exact ID and writes one JSON report of their open vulnerabilities
-(``GET /api/v1/vulnerabilities.json?c[asset_id]=<id>&c[status]=open``, ``c[asset_id_in]`` for several assets, plus
-``c[date_opened_after]`` when the connector's Opened After is set); ``dojo.pro.connectors.parsers.edgescan`` turns it
-into findings. A vulnerability that closes leaves the listing, so the reimport closes its finding.
+(``GET /api/v1/vulnerabilities.json?c[asset_id]=<id>&c[status]=open``, ``c[asset_id_in]`` for several assets);
+``dojo.pro.connectors.parsers.edgescan`` turns it into findings. A vulnerability that closes leaves the listing, so the
+reimport closes its finding. As on Pro (owner decision 2026-12-10) there is no Opened After option: every open
+vulnerability is imported, and a date a connector stored earlier is ignored.
 
 Authentication is Edgescan's API token in the ``X-API-TOKEN`` header, with ``Accept: application/json``, on every
 request. Edgescan documents no endpoint that names the caller, and an anonymous caller could be answered with an empty
 list, so the token is proven by the asset listing itself: before anything else is read or written, the first page of
 every asset listing must be a well-formed listing that holds at least one asset with an Edgescan ID. A 401, a 403
 (Edgescan's "Unauthorized"), a malformed first page or one with no usable asset is TOKEN_REFUSED, so nothing is pulled,
-nothing closed, and Discover marks nothing missing; a rate-limited 403 defers the run instead. A 403 (not rate-limited)
-on any later request, an asset page or a record's vulnerabilities, is TOKEN_REFUSED too: a token revoked part-way
-through a sync fails the run as refused, never a record as gone. A token that is not visible ASCII of at most
+nothing closed, and Discover marks nothing missing; a rate-limited 403 defers the run instead. A 401 or a 403 (not
+rate-limited) on any later request, an asset page or a record's vulnerabilities, is TOKEN_REFUSED too: a token revoked
+part-way through a sync fails the run as refused, never a record as gone. A token that is not visible ASCII of at most
 SECRET_MAX characters is refused before it is sent.
 
 A sync lists the assets once: the listing is read only as far as the records need (record by record, in the order the
 sync takes them) and what it has named is kept for the rest of the run, so each record is still checked against the
 assets the token can see without paging the listing again. A listing that fails is dropped; the next record that needs
-an asset not yet named lists again from the first page, which must prove the token again.
+an asset not yet named lists again from the first page, which must prove the token again, and the asset IDs the
+broken listing named are forgotten with it.
 
 Every request goes through ``base.get_json`` (no redirect to another host) and only to the configured server: the
 connector pages by its own ``l`` (limit), ``o`` (offset) and ``s[id]=asc`` (a stable order) up to the listing's
@@ -84,13 +86,10 @@ NAME_MAX = 200
 ACCEPT = "application/json"
 ASSETS_PATH = "/api/v1/assets.json"
 VULNERABILITIES_PATH = "/api/v1/vulnerabilities.json"
-OPENED_AFTER_OPTION = "opened_after"
 
 TOKEN_REFUSED = _("Edgescan did not accept the API token. Create a new API token (Account settings > API tokens in "
                   "Edgescan) and save it on the connector.")
 RATE_LIMITED = _("Rate limit exceeded at Edgescan.")
-NO_DATE_CHOICE = _("Set Opened After on the connector's edit page (or tick Any date to import every open "
-                   "vulnerability) and save it before the connector can sync.")
 
 
 def edgescan_server(location: str) -> str:
@@ -102,15 +101,6 @@ def token_ok(secret) -> bool:
     """A non-empty string of visible ASCII (0x21-0x7E) of at most SECRET_MAX characters: safe in a header."""
     return (isinstance(secret, str) and 1 <= len(secret) <= SECRET_MAX
             and all(0x21 <= ord(ch) <= 0x7E for ch in secret))
-
-
-def opened_after_choice(options: dict) -> str | None:
-    """
-    The stored Opened After date ("" for every open vulnerability), or None when the connector has made no choice
-    (one saved before upstream 3.6.0, whose date was in the dropped Tool_Configuration): it then refuses to sync.
-    """
-    value = (options or {}).get(OPENED_AFTER_OPTION)
-    return value.strip() if isinstance(value, str) else None
 
 
 def record_asset_ids(vendor_id: str) -> list[int] | None:
@@ -171,8 +161,8 @@ class EdgescanFetcher(Fetcher):
                 attempt += 1
                 time.sleep(wait)
             except AuthError as exc:
-                msg = _("Authentication failed (%(status)s).") % {"status": exc.status or 401}
-                raise AuthError(msg, status=exc.status) from None
+                # A 401 says what a 403 says (review follow-up 2026-12-10): the token message, not a bare status
+                raise AuthError(TOKEN_REFUSED, status=exc.status) from None
             except FetchError as exc:
                 if exc.status == 403:  # Edgescan's "Unauthorized" (a rate-limited 403 was RateLimited above)
                     raise AuthError(TOKEN_REFUSED, status=403) from None
@@ -311,7 +301,10 @@ class EdgescanFetcher(Fetcher):
                 self._listing_done = True
                 break
             except BaseException:
-                self._listing = None  # a broken listing is read again from its first page, which proves again
+                # A broken listing is read again from its first page, which proves again; what it named is forgotten,
+                # so no later record relies on a listing that did not complete (review follow-up 2026-12-10)
+                self._listing = None
+                self._listed.clear()
                 raise
             self._listed.add(asset_id)
             wanted.discard(asset_id)
@@ -321,10 +314,8 @@ class EdgescanFetcher(Fetcher):
         raise RecordGone(msg)
 
     def fetch(self, record: RecordView, subtype: SubtypeSpec) -> Report:
-        opened_after = opened_after_choice(self.ctx.options)
-        if opened_after is None:
-            raise FetchError(NO_DATE_CHOICE)
-        asset_ids = record_asset_ids(record.vendor_id)
+        # Edgescan records have no second key; one that carries one is not a record this connector made
+        asset_ids = None if record.vendor_key_2.strip() else record_asset_ids(record.vendor_id)
         if asset_ids is None:
             msg = _("The record has no usable Edgescan asset ID.")
             raise RecordGone(msg)
@@ -335,8 +326,6 @@ class EdgescanFetcher(Fetcher):
             params["c[asset_id]"] = str(asset_ids[0])
         else:
             params["c[asset_id_in]"] = ",".join(str(i) for i in asset_ids)
-        if opened_after:
-            params["c[date_opened_after]"] = opened_after
 
         def too_many(count):
             msg = _("Edgescan reports %(count)s open vulnerabilities for %(record)s; the connector imports at most "

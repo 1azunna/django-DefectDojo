@@ -54,8 +54,6 @@ ALL_UIDS = {V1, V2, V3}
 ATTRIBUTES = {"ASSET_ID": ASSET, "ASSET_NAME": "Alpha Web"}
 TOKEN_REFUSED = ("Edgescan did not accept the API token. Create a new API token (Account settings > API tokens in "
                  "Edgescan) and save it on the connector.")
-NO_DATE_CHOICE = ("Set Opened After on the connector's edit page (or tick Any date to import every open "
-                  "vulnerability) and save it before the connector can sync.")
 
 
 def load(name):
@@ -359,11 +357,14 @@ class EdgescanSyncTest(EdgescanWorldMixin, DojoTestCase):
         self.assertEqual(test.test_type.name, "Edgescan - Connectors Import")
         self.assertEqual(test.deduplication_algorithm, "unique_id_from_tool")
 
-    def test_opened_after_narrows_the_listing(self):
-        connector = self.make_edgescan(opened_after="2026-10-01")
+    def test_a_stored_opened_after_is_ignored(self):
+        """Pro has no Opened After option (owner decision 2026-12-10): a date a connector stored is never sent."""
+        connector = self.make_edgescan()
+        UpstreamConnector.objects.filter(pk=connector.pk).update(options={"opened_after": "2026-10-01"})
+        connector.refresh_from_db()
         product = self.mapped(connector)
         op = self.run_operation(connector, OperationType.SYNC, EdgescanFake(
-            [assets(), get(VULNS, vuln_params(**{"c[date_opened_after]": "2026-10-01"}), "vulnerabilities_empty.json")]))
+            [assets(), get(VULNS, vuln_params(), "vulnerabilities_empty.json")]))
         self.assertEqual(op.status, OperationStatus.SUCCESS, op.errors)
         self.assertEqual(self.findings(product), {})
 
@@ -488,7 +489,8 @@ class EdgescanSyncTest(EdgescanWorldMixin, DojoTestCase):
             logged, records = stop()
 
         self.assertEqual(op.status, OperationStatus.FAILED)
-        self.assertEqual(op.errors, ["Authentication failed (401)."])
+        # A 401 after the proof says what a 403 says (review follow-up 2026-12-10)
+        self.assertEqual(op.errors, [TOKEN_REFUSED])
         self.assertTrue(op.summary["auth_refused"])
         self.assertEqual(op.findings_closed, 0)
         self.assertEqual(len(self.findings(product, active=True)), 3)
@@ -726,14 +728,13 @@ class EdgescanConfigurationTest(PinnedRulesListenerMixin, PinnedMfaClockMixin, S
         spec = get_spec("edgescan")
         self.assertTrue(spec.supports_discovery)
         self.assertTrue(UpstreamConnectorForm(self.form(), spec=spec, user=self.admin).is_valid())
-        dated = UpstreamConnectorForm(self.form(opened_after=" 2026-10-01 "), spec=spec, user=self.admin)
+        # Pro's only option is Minimum Severity (owner decision 2026-12-10): no Opened After, no Any date box
+        self.assertEqual(spec.import_fields, ())
+        self.assertNotIn("opened_after", form.fields)
+        self.assertNotIn("opened_after__all", form.fields)
+        dated = UpstreamConnectorForm(self.form(opened_after="2026-10-01"), spec=spec, user=self.admin)
         self.assertTrue(dated.is_valid(), dated.errors)
-        self.assertEqual(dated.cleaned_data["opened_after"], "2026-10-01")
-        for value in ("01-10-2026", "2026-13-01", "2026-10-01&c[status]=closed", "yesterday", "02026-10-01"):
-            with self.subTest(opened_after=value):
-                form = UpstreamConnectorForm(self.form(opened_after=value), spec=spec, user=self.admin)
-                self.assertFalse(form.is_valid())
-                self.assertIn("opened_after", form.errors)
+        self.assertEqual(spec.options_for(dated.cleaned_data), {})
 
     def test_location_is_normalised_and_must_be_a_plain_https_url(self):
         spec = get_spec("edgescan")
@@ -907,46 +908,35 @@ class RetiredEdgescanConnectorTest(PinnedRulesListenerMixin, PinnedMfaClockMixin
                 "discovery_ampm": "AM", "sync_interval_hours": "24", "sync_hour": "12", "sync_minute": "15",
                 "sync_ampm": "AM", **overrides}
 
-    def test_sync_is_refused_until_the_date_choice_is_saved(self):
-        fake = EdgescanFake([])
+    def test_sync_runs_without_a_date_choice(self):
+        """Pro has no Opened After (owner decision 2026-12-10): a connector saved before 3.6.0 syncs as it is."""
+        fake = EdgescanFake(sync_table())
         op = self.run_operation(self.connector, OperationType.SYNC, fake)
-        self.assertEqual(op.status, OperationStatus.FAILED)
-        self.assertTrue(op.errors[0].endswith(NO_DATE_CHOICE), op.errors)
-        self.assertEqual(fake.made, [])
+        self.assertEqual(op.status, OperationStatus.SUCCESS, op.errors)
         self.record.refresh_from_db()
         self.assertEqual(self.record.state, RecordState.GOOD)
-        self.assertEqual(Finding.objects.filter(test=self.old_test, active=True).count(), 2)
+        self.assertEqual(Finding.objects.filter(test=self.old_test, active=True).count(), 3)
 
-    def test_edit_form_asks_for_an_explicit_date_choice_and_saves_without_the_secret(self):
+    def test_edit_form_asks_for_nothing_and_saves_without_the_secret(self):
         self.client.force_login(self.admin)
         url = reverse("pro_connectors_upstream_edit", kwargs={"cid": self.connector.id})
+        UpstreamConnector.objects.filter(pk=self.connector.pk).update(options={"opened_after": "2026-10-01"})
         page_ = self.client.get(url)
 
         self.assertEqual(page_.status_code, 200)
         form = page_.context["form"]
         self.assertEqual(form["location"].value(), API)
-        self.assertTrue(str(form.fields["opened_after"].help_text).startswith(
-            "Not set for this connector yet: choose a value."))  # asked, never assumed
-        self.assertIn("opened_after__all", form.fields)
+        self.assertNotIn("opened_after", form.fields)
+        self.assertNotIn("opened_after__all", form.fields)
         self.assertNotContains(page_, TOKEN)
+        self.assertNotContains(page_, "2026-10-01")
         stored = self.connector.secret
-        # Saved blank without ticking Any date: no choice was made, so nothing is saved and the sync stays refused
-        refused = self.client.post(url, self.edit_data(opened_after="", label="Renamed"))
-        self.assertEqual(refused.status_code, 200)
-        self.assertIn("opened_after", refused.context["form"].errors)
-        self.connector.refresh_from_db()
-        self.assertEqual((self.connector.label, self.connector.options), ("Legacy Edgescan", {}))
-        # Any date: an explicit choice of every open vulnerability
-        saved = self.client.post(url, self.edit_data(opened_after="", opened_after__all="on"))
+        saved = self.client.post(url, self.edit_data(label="Renamed"))
         self.assertEqual(saved.status_code, 302)
         self.connector.refresh_from_db()
-        self.assertEqual((self.connector.secret, self.connector.options), (stored, {"opened_after": ""}))
-        # Once chosen, the form neither asks again nor offers the box
-        self.assertNotIn("opened_after__all", UpstreamConnectorForm(
-            connector=self.connector, spec=get_spec("edgescan"), user=self.admin).fields)
-        self.client.post(url, self.edit_data(opened_after="2026-10-01"))
-        self.connector.refresh_from_db()
-        self.assertEqual(self.connector.options, {"opened_after": "2026-10-01"})
+        # The stored date goes with the next save; the secret stays
+        self.assertEqual((self.connector.label, self.connector.secret, self.connector.options),
+                         ("Renamed", stored, {}))
 
     def test_first_native_sync_continues_the_existing_test(self):
         self.connector.options = {"opened_after": ""}
@@ -1142,3 +1132,66 @@ class EdgescanRunWideListingTest(EdgescanWorldMixin, DojoTestCase):
             assets(page_), get(VULNS, vuln_params(asset=str(largest)), "vulnerabilities_empty.json")]))
         self.assertEqual(op.status, OperationStatus.SUCCESS, op.errors)
         self.assertEqual(self.findings(product), {})
+
+    def test_a_listing_that_breaks_forgets_the_assets_it_named(self):
+        """
+        Record 62 reads the listing's first page (60, 61), then its second page fails. Record 60 must not rely on what
+        the broken listing named: it lists again from the first page, which proves the token again.
+        """
+        connector = self.make_edgescan()
+        self.three_records(connector, ("62", "60"))
+        fake = EdgescanFake([assets(), assets(status=500, offset=2), assets(),
+                             get(VULNS, vuln_params(asset="60"), "vulnerabilities_empty.json")])
+        op = self.run_operation(connector, OperationType.SYNC, fake)
+        self.assertEqual(op.status, OperationStatus.FAILED)
+        self.assertEqual([c["url"] for _i, c in fake.made], [ASSETS, ASSETS, ASSETS, VULNS])
+        self.assertEqual(op.records_processed, 2)
+
+    def test_a_401_after_the_proof_fails_the_run_as_a_refused_token(self):
+        connector = self.make_edgescan()
+        self.three_records(connector, ("60", "61"))
+        op = self.run_operation(connector, OperationType.SYNC, EdgescanFake([
+            assets(), get(VULNS, vuln_params(asset="60"), "vulnerabilities_empty.json"),
+            get(VULNS, vuln_params(asset="61"), "error_forbidden.json", 401)]))
+        self.assertEqual(op.status, OperationStatus.FAILED)
+        self.assertEqual(op.errors, [TOKEN_REFUSED])
+        self.assertTrue(op.summary["auth_refused"])
+        self.assertEqual(set(connector.records.values_list("state", flat=True)), {RecordState.GOOD})
+
+
+class EdgescanMalformedRecordKeyTest(EdgescanWorldMixin, DojoTestCase):
+
+    """Regression tests (Edgescan review tidy-ups, 2026-12-10): odd multi-asset keys and a second key."""
+
+    def record(self, connector, vendor_id, vendor_key_2=""):
+        record = UpstreamRecord.objects.create(connector=connector, vendor_id=vendor_id, vendor_key_2=vendor_key_2,
+                                               vendor_name=f"Odd {vendor_id}", state=RecordState.GOOD)
+        services.map_record(record, product=Product.objects.create(
+            name=f"Odd {vendor_id}|{vendor_key_2}", prod_type=self.prod_type, description="o"))
+        return record
+
+    def test_odd_keys_are_gone_without_a_request(self):
+        connector = self.make_edgescan()
+        for vendor_id, key_2 in (("60,", ""), ("60,,61", ""), (",", ""), ("60", "61"), ("60,61", "x")):
+            with self.subTest(vendor_id=vendor_id, key_2=key_2):
+                UpstreamRecord.objects.filter(connector=connector).delete()
+                record = self.record(connector, vendor_id, key_2)
+                fake = EdgescanFake([])
+                op = self.run_operation(connector, OperationType.SYNC, fake)
+                self.assertEqual(op.status, OperationStatus.FAILED)
+                self.assertEqual(fake.made, [])
+                self.assertIn("The record has no usable Edgescan asset ID.", op.errors[0])
+                record.refresh_from_db()
+                self.assertEqual(record.state, RecordState.MISSING)
+
+    def test_discovery_never_keeps_odd_keys_present(self):
+        connector = self.make_edgescan()
+        odd = [self.record(connector, vendor_id, key_2)
+               for vendor_id, key_2 in (("60,", ""), ("60,,61", ""), (",", ""), ("60", "61"), ("60,61", "x"))]
+        kept = self.record(connector, "60,61")
+        op = self.run_operation(connector, OperationType.DISCOVER, EdgescanFake(all_assets()))
+        self.assertEqual(op.status, OperationStatus.SUCCESS, op.errors)
+        states = {(r.vendor_id, r.vendor_key_2): r.state for r in connector.records.filter(pk__in=[r.pk for r in odd])}
+        self.assertEqual(set(states.values()), {RecordState.MISSING}, states)
+        kept.refresh_from_db()
+        self.assertEqual(kept.state, RecordState.GOOD)

@@ -418,9 +418,6 @@ def normalize_edgescan_location(url: str) -> str:
 
 
 def validate_edgescan_form(cleaned: dict, user=None) -> None:
-    import re  # noqa: PLC0415
-    from datetime import date  # noqa: PLC0415
-
     from django.core.exceptions import ValidationError  # noqa: PLC0415
 
     from dojo.pro.connectors.fetchers.base import FetchError, https_root  # noqa: PLC0415 -- keeps registry import-light
@@ -429,16 +426,6 @@ def validate_edgescan_form(cleaned: dict, user=None) -> None:
         https_root(cleaned.get("location") or "")
     except FetchError as exc:
         raise ValidationError({"location": str(exc)}) from exc
-    opened_after = (cleaned.get("opened_after") or "").strip()
-    if opened_after:
-        valid = re.fullmatch(r"[0-9]{4}-[0-9]{2}-[0-9]{2}", opened_after) is not None
-        try:
-            valid = valid and bool(date.fromisoformat(opened_after))
-        except ValueError:
-            valid = False
-        if not valid:
-            raise ValidationError({"opened_after": _("Enter a date as YYYY-MM-DD.")})
-    cleaned["opened_after"] = opened_after
 
 
 def validate_edgescan_token(secret: str) -> None:
@@ -997,13 +984,8 @@ SUPPORTED: dict[str, ConnectorSpec] = {spec.key: spec for spec in (
                                       "only once). It is sent as the X-API-TOKEN header."),
                           validate="dojo.pro.connectors.registry.validate_edgescan_token"),
         custom_attribute_keys=("ASSET_ID", "ASSET_NAME"),
-        import_fields=(
-            FieldSpec("opened_after", _("Opened After"),
-                      _("Optional: only import open vulnerabilities opened after this date (YYYY-MM-DD). Leave blank "
-                        "for every open vulnerability."),
-                      default="", placeholder="YYYY-MM-DD", ask_if_missing=True,
-                      blank_choice_label=_("Any date")),
-        ),
+        # No import fields: Pro's only option is Minimum Severity (owner decision 2026-12-10, "match Pro"); an Opened
+        # After date a connector stored earlier is ignored and dropped by its next save
         # "default": the key every Edgescan record row got before upstream 3.6.0, so those tests are reimported
         subtypes=(
             SubtypeSpec("default", _("Edgescan"), "Edgescan - Connectors Import",
