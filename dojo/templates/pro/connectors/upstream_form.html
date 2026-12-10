@@ -30,6 +30,7 @@
                     <p class="text-sm text-text-muted m-0" id="{{ form.secret.auto_id }}_helptext">{{ form.secret.help_text }}</p>
                     {% for error in form.secret.errors %}<p class="text-sm m-0" style="color: var(--dd-danger);" role="alert">{{ error }}</p>{% endfor %}
                 </div>
+                {% for field in form.secret_2_bound_fields %}{% include "pro/connectors/_field.html" %}{% endfor %}
             </fieldset>
 
             <fieldset class="flex flex-col gap-4">

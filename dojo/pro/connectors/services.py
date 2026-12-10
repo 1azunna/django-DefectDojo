@@ -90,6 +90,7 @@ class ConnectorError(Exception):
 
 def fetch_context(connector: UpstreamConnector, spec: ConnectorSpec) -> FetchContext:
     secret = prepare_for_view(connector.secret) if connector.secret else ""
+    secret_2 = prepare_for_view(connector.secret_2) if spec.secret_2 is not None and connector.secret_2 else ""
     session = egress.session(egress.EgressPolicy.from_settings())
     deadline = time.monotonic() + OPERATION_BUDGET.total_seconds()
     return FetchContext(
@@ -101,6 +102,7 @@ def fetch_context(connector: UpstreamConnector, spec: ConnectorSpec) -> FetchCon
         minimum_severity=connector.minimum_severity,
         session=session,
         deadline=deadline,
+        secret_2=secret_2,
     )
 
 
@@ -165,10 +167,13 @@ def save_connector(spec: ConnectorSpec, data: dict, *, user, connector: Upstream
     connector.location = loc or ""
 
     opts = spec.options_for(data)
+    old_options = (connector.options or {}) if connector.pk else {}
     if connector.pk:
         for f in spec.import_fields:
-            if f.immutable and f.name in (connector.options or {}):
-                opts[f.name] = connector.options[f.name]
+            if f.immutable and f.name in old_options:
+                opts[f.name] = old_options[f.name]
+    if spec.secret_2 is not None:
+        _save_secret_2(spec, connector, data, old_options, opts)
     connector.options = opts
     if data.get("secret"):
         connector.secret = dojo_crypto_encrypt(data["secret"])
@@ -196,6 +201,26 @@ def save_connector(spec: ConnectorSpec, data: dict, *, user, connector: Upstream
                 connector.auto_map_organization = org
     connector.save()
     return connector
+
+
+def _save_secret_2(spec: ConnectorSpec, connector: UpstreamConnector, data: dict, old_options: dict,
+                   opts: dict) -> None:
+    """
+    The optional second secret (``data["secret_2"]``, blank keeps a stored one) and the explicit choice of its blank
+    value (``data["secret_2__all"]``, or a new connector saved blank, as Pro does): an entered secret is encrypted and
+    replaces the choice; the choice removes a stored secret. A kept choice is carried over, since options are rebuilt
+    from the import fields on every save.
+    """
+    flag = spec.secret_2_blank_option
+    value = (data.get("secret_2") or "").strip()
+    if value:
+        connector.secret_2 = dojo_crypto_encrypt(value)
+        return
+    chosen = spec.secret_2_blank_chosen(old_options) if spec.secret_2_blank_chosen else old_options.get(flag) is True
+    if data.get("secret_2__all") or not connector.pk or (not connector.secret_2 and chosen):
+        connector.secret_2 = ""
+        if flag:
+            opts[flag] = True
 
 
 @transaction.atomic

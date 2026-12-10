@@ -33,7 +33,7 @@ from dojo.pro.connectors.ui.forms import UpstreamConnectorForm
 from dojo.pro.diagnostics.models import DiagnosticEvent
 from dojo.pro.diagnostics.services import redact_text
 from dojo.pro.rbac import shadow
-from dojo.utils import dojo_crypto_encrypt
+from dojo.utils import dojo_crypto_encrypt, prepare_for_view
 from unittests.dojo_test_case import DojoTestCase
 from unittests.pro.query_counts import PinnedMfaClockMixin, PinnedRulesListenerMixin, SeededBehaviourSettingsMixin
 from unittests.pro.rbac_world import mark_switched_over
@@ -59,8 +59,10 @@ ALL_UIDS = {F1, F2, F3}
 ATTRIBUTES = {"ASSET_ID": ASSET, "ASSET_TITLE": "Alpha Web", "ORG_ID": ALPHA, "ORG_NAME": "Alpha Org"}
 TOKEN_REFUSED = ("Cobalt.io did not accept the API token. Create a new personal API token (Settings > API Tokens in "
                  "Cobalt.io) and save it on the connector.")
-NO_ORG_CHOICE = ("Set the Organization ID on the connector's edit page (or tick All organizations for every "
+NO_ORG_CHOICE = ("Set the Organization Token on the connector's edit page (or tick All organizations for every "
                  "organization the API token can access) and save it before the connector can run.")
+GONE_TOKEN = "EXAMPLE-org-token-gone-000000000000099"  # a placeholder, not a credential
+UNSEEN_PIN = "The API token cannot access the Cobalt.io organization of the Organization Token."
 
 
 def load(name):
@@ -257,19 +259,19 @@ class CobaltDiscoveryTest(CobaltWorldMixin, DojoTestCase):
         self.assertEqual([c["url"] for _i, c in fake.made], [ORGS, ASSETS, ASSETS, ASSETS])
         self.assertNotIn("X-Org-Token", fake.made[0][1]["headers"])
 
-    def test_an_organization_id_pins_discovery_to_that_organization(self):
-        connector = self.make_cobalt(organization_id=BETA)
+    def test_an_organization_token_pins_discovery_to_that_organization(self):
+        connector = self.make_cobalt(secret_2=BETA_TOKEN)
         op = self.run_operation(connector, OperationType.DISCOVER, CobaltFake([orgs(), *beta_assets()]))
         self.assertEqual(op.status, OperationStatus.SUCCESS, op.errors)
         self.assertEqual(set(connector.records.values_list("vendor_id", flat=True)), {"as_Bet0004"})
 
     def test_an_organization_the_token_cannot_see_fails_and_marks_nothing_missing(self):
-        connector = self.make_cobalt(organization_id="or_Gone0099")
+        connector = self.make_cobalt(secret_2=GONE_TOKEN)
         record = UpstreamRecord.objects.create(connector=connector, vendor_id=ASSET, vendor_name="Alpha Web",
                                                state=RecordState.GOOD, attributes=dict(ATTRIBUTES))
         op = self.run_operation(connector, OperationType.DISCOVER, CobaltFake([orgs()]))
         self.assertEqual(op.status, OperationStatus.FAILED)
-        self.assertIn("The API token cannot access the Cobalt.io organization or_Gone0099.", op.errors[0])
+        self.assertIn(UNSEEN_PIN, op.errors[0])
         record.refresh_from_db()
         self.assertEqual(record.state, RecordState.GOOD)
 
@@ -331,7 +333,7 @@ class CobaltDiscoveryTest(CobaltWorldMixin, DojoTestCase):
                 self.assertEqual(fake.unexpected, [])
 
     def test_discovery_over_the_asset_cap_fails_and_writes_nothing(self):
-        connector = self.make_cobalt(organization_id=ALPHA)
+        connector = self.make_cobalt(secret_2=ALPHA_TOKEN)
         with patch("dojo.pro.connectors.fetchers.cobalt.MAX_ASSETS", 1):
             op = self.run_operation(connector, OperationType.DISCOVER, CobaltFake(
                 [orgs(), get(ASSETS, {"limit": 2}, "assets_alpha_page1.json", org=ALPHA_TOKEN)]))
@@ -340,7 +342,7 @@ class CobaltDiscoveryTest(CobaltWorldMixin, DojoTestCase):
         self.assertEqual(connector.records.count(), 0)
 
     def test_discovery_skips_assets_without_a_usable_id_and_cleans_titles(self):
-        connector = self.make_cobalt(organization_id=BETA)
+        connector = self.make_cobalt(secret_2=BETA_TOKEN)
         page = load("assets_beta.json")
         good = page["data"][0]
         good["resource"]["title"] = ["not", "text"]
@@ -442,12 +444,13 @@ class CobaltSyncTest(CobaltWorldMixin, DojoTestCase):
         connector = self.make_cobalt()
         product = self.mapped(connector)
         self.full_sync(connector)
-        connector.options = {**connector.options, "organization_id": BETA}
+        connector.secret_2 = dojo_crypto_encrypt(BETA_TOKEN)
         connector.save()
-        fake = CobaltFake([])  # refused before anything is asked
+        fake = CobaltFake([orgs()])  # the pin is resolved, then refused before any asset or finding is asked
         op = self.run_operation(connector, OperationType.SYNC, fake)
         self.assertEqual(op.status, OperationStatus.FAILED)
-        self.assertIn("belongs to another Cobalt.io organization than the connector's Organization ID", op.errors[0])
+        self.assertIn("belongs to another Cobalt.io organization than the connector's Organization Token",
+                      op.errors[0])
         self.assertEqual(op.findings_closed, 0)
         self.assertEqual(set(self.findings(product, active=True)), ALL_UIDS)
 
@@ -803,7 +806,7 @@ class CobaltConfigurationTest(PinnedRulesListenerMixin, PinnedMfaClockMixin, See
         data = {"secret": TOKEN, "location": f"{API}/", "label": "Cobalt", "minimum_severity": "Info",
                 "enabled": "on", "discovery_interval_hours": "24", "discovery_hour": "12", "discovery_minute": "0",
                 "discovery_ampm": "AM", "sync_interval_hours": "24", "sync_hour": "12", "sync_minute": "15",
-                "sync_ampm": "AM", "organization_id": "", **overrides}
+                "sync_ampm": "AM", "secret_2": "", **overrides}
         return {k: v for k, v in data.items() if v is not None}
 
     def test_catalog_offers_cobalt_as_pro_does(self):
@@ -818,21 +821,22 @@ class CobaltConfigurationTest(PinnedRulesListenerMixin, PinnedMfaClockMixin, See
         self.assertEqual(entry.display_name, "Cobalt.io")
         self.assertContains(listing, new_url)
         form = new.context["form"]
-        # Pro: Location https://api.cobalt.io (or a regional host); the organization pin is optional
+        # Pro: Location https://api.cobalt.io (or a regional host); an optional Organization Token pins one
+        # organization (owner decision 2026-12-10: Pro's form fields); there is no Organization ID field
         self.assertEqual(form["location"].value(), API)
-        self.assertIn(form["organization_id"].value(), (None, ""))
+        self.assertEqual(str(form.fields["secret_2"].label), "Organization Token")
+        self.assertFalse(form.fields["secret_2"].required)
+        self.assertNotIn("organization_id", form.fields)
         spec = get_spec("cobalt")
         self.assertTrue(UpstreamConnectorForm(self.form(), spec=spec, user=self.admin).is_valid())
-        pinned = UpstreamConnectorForm(self.form(organization_id=f" {ALPHA} "), spec=spec, user=self.admin)
+        pinned = UpstreamConnectorForm(self.form(secret_2=f" {ALPHA_TOKEN} "), spec=spec, user=self.admin)
         self.assertTrue(pinned.is_valid(), pinned.errors)
-        self.assertEqual(pinned.cleaned_data["organization_id"], ALPHA)
-        for value in ("../orgs", "or x", "o" * 65, "or_\x00"):
-            with self.subTest(organization_id=value):
-                form = UpstreamConnectorForm(self.form(organization_id=value), spec=spec, user=self.admin)
+        self.assertEqual(pinned.cleaned_data["secret_2"], ALPHA_TOKEN)
+        for value in ("with space", "passé", "tab\tx", "t" * 513):
+            with self.subTest(secret_2=value[:20]):
+                form = UpstreamConnectorForm(self.form(secret_2=value), spec=spec, user=self.admin)
                 self.assertFalse(form.is_valid())
-                self.assertIn("organization_id", form.errors)
-        # The organization token is never asked for or stored: it is read from /orgs on each run
-        self.assertNotIn("organization_token", form.fields)
+                self.assertIn("secret_2", form.errors)
 
     def test_location_is_normalised_and_must_be_a_plain_https_url(self):
         spec = get_spec("cobalt")
@@ -1018,7 +1022,7 @@ class RetiredCobaltConnectorTest(PinnedRulesListenerMixin, PinnedMfaClockMixin, 
                 self.assertEqual(self.record.state, RecordState.GOOD)
                 self.assertEqual(Finding.objects.filter(test=self.old_test, active=True).count(), 2)
 
-    def test_edit_form_asks_for_the_organization_and_saves_without_the_secret(self):
+    def test_edit_form_asks_for_the_organization_token_and_saves_without_the_secret(self):
         self.client.force_login(self.admin)
         url = reverse("pro_connectors_upstream_edit", kwargs={"cid": self.connector.id})
         page_ = self.client.get(url)
@@ -1026,22 +1030,24 @@ class RetiredCobaltConnectorTest(PinnedRulesListenerMixin, PinnedMfaClockMixin, 
         self.assertEqual(page_.status_code, 200)
         form = page_.context["form"]
         self.assertEqual(form["location"].value(), API)
-        self.assertIn(form["organization_id"].value(), (None, ""))
-        self.assertTrue(str(form.fields["organization_id"].help_text).startswith(
+        self.assertIn(form["secret_2"].value(), (None, ""))
+        self.assertTrue(str(form.fields["secret_2"].help_text).startswith(
             "Not set for this connector yet: choose a value."))  # asked, never assumed
         self.assertNotContains(page_, TOKEN)
         stored = self.connector.secret
-        saved = self.client.post(url, self.edit_data(organization_id=ALPHA))
+        saved = self.client.post(url, self.edit_data(secret_2=ALPHA_TOKEN))
         self.assertEqual(saved.status_code, 302)
         self.connector.refresh_from_db()
-        self.assertEqual((self.connector.secret, self.connector.options["organization_id"]), (stored, ALPHA))
-        # Saved blank: every organization the token can access, an explicit choice too
-        self.client.post(url, self.edit_data(organization_id=""))
-        self.connector.refresh_from_db()
-        self.assertEqual(self.connector.options["organization_id"], "")
+        self.assertEqual(self.connector.secret, stored)
+        self.assertEqual(prepare_for_view(self.connector.secret_2), ALPHA_TOKEN)
+        self.assertNotIn(ALPHA_TOKEN, self.connector.secret_2 + json.dumps(self.connector.options))
+        # Once chosen the form no longer asks; blank keeps the stored token
         self.assertFalse(str(UpstreamConnectorForm(
-            connector=self.connector, spec=get_spec("cobalt"), user=self.admin).fields["organization_id"].help_text)
+            connector=self.connector, spec=get_spec("cobalt"), user=self.admin).fields["secret_2"].help_text)
             .startswith("Not set"))
+        self.client.post(url, self.edit_data(label="Renamed"))
+        self.connector.refresh_from_db()
+        self.assertEqual((self.connector.label, prepare_for_view(self.connector.secret_2)), ("Renamed", ALPHA_TOKEN))
 
     def test_first_native_sync_continues_the_existing_test(self):
         self.connector.options = {"organization_id": ""}
@@ -1066,7 +1072,7 @@ class RetiredCobaltConnectorTest(PinnedRulesListenerMixin, PinnedMfaClockMixin, 
         self.client.force_login(self.admin)
         url = reverse("pro_connectors_upstream_edit", kwargs={"cid": self.connector.id})
         UpstreamConnector.objects.filter(pk=self.connector.pk).update(location="")  # 0015 copied a blank URL
-        data = self.edit_data(location="https://api.us.cobalt.io", organization_id="", organization_id__all="on")
+        data = self.edit_data(location="https://api.us.cobalt.io", secret_2__all="on")  # noqa: S106
         refused = self.client.post(url, data)
         self.assertEqual(refused.status_code, 200)
         self.assertEqual(refused.context["form"].errors["secret"],
@@ -1186,11 +1192,11 @@ class CobaltReviewFollowupsTest(PinnedRulesListenerMixin, PinnedMfaClockMixin, S
         data = {"location": API, "label": "Renamed", "minimum_severity": "Info", "enabled": "on",
                 "discovery_interval_hours": "24", "discovery_hour": "12", "discovery_minute": "0",
                 "discovery_ampm": "AM", "sync_interval_hours": "24", "sync_hour": "12", "sync_minute": "15",
-                "sync_ampm": "AM", "organization_id": ""}
-        self.assertIn("organization_id__all", self.client.get(url).context["form"].fields)
+                "sync_ampm": "AM", "secret_2": ""}
+        self.assertIn("secret_2__all", self.client.get(url).context["form"].fields)
         refused = self.client.post(url, data)
         self.assertEqual(refused.status_code, 200)
-        self.assertIn("organization_id", refused.context["form"].errors)
+        self.assertIn("secret_2", refused.context["form"].errors)
         connector.refresh_from_db()
         self.assertEqual((connector.label, connector.options), ("Legacy Cobalt", {}))
         fake = CobaltFake([])
@@ -1198,14 +1204,125 @@ class CobaltReviewFollowupsTest(PinnedRulesListenerMixin, PinnedMfaClockMixin, S
         self.assertTrue(op.errors[0].endswith(NO_ORG_CHOICE), op.errors)
         self.assertEqual(fake.made, [])
         # A pin and the box together are no choice either
-        both = self.client.post(url, {**data, "organization_id": ALPHA, "organization_id__all": "on"})
+        both = self.client.post(url, {**data, "secret_2": ALPHA_TOKEN, "secret_2__all": "on"})
         self.assertEqual(both.status_code, 200)
-        self.assertIn("organization_id", both.context["form"].errors)
+        self.assertIn("secret_2", both.context["form"].errors)
         # All organizations, ticked: an explicit choice, and Discover runs
-        saved = self.client.post(url, {**data, "organization_id__all": "on"})
+        saved = self.client.post(url, {**data, "secret_2__all": "on"})
         self.assertEqual(saved.status_code, 302)
         connector.refresh_from_db()
-        self.assertEqual((connector.label, connector.options), ("Renamed", {"organization_id": ""}))
+        self.assertEqual((connector.label, connector.options, connector.secret_2),
+                         ("Renamed", {"all_organizations": True}, ""))
         op = self.run_operation(connector, OperationType.DISCOVER, CobaltFake([orgs(), *alpha_assets(),
                                                                                *beta_assets()]))
         self.assertEqual(op.status, OperationStatus.SUCCESS, op.errors)
+
+
+class CobaltOrganizationTokenTest(PinnedRulesListenerMixin, PinnedMfaClockMixin, SeededBehaviourSettingsMixin,
+                                  CobaltWorldMixin, DojoTestCase):
+
+    """
+    Owner decision 2026-12-10 ("match Pro"): Pro's form asks for an optional Organization Token, which pins the
+    connector to one organization. It is a second secret: encrypted, write-only, redacted, never rendered back.
+    """
+
+    def form_data(self, **overrides):
+        return {"secret": TOKEN, "location": API, "label": "Cobalt", "minimum_severity": "Info", "enabled": "on",
+                "discovery_interval_hours": "24", "discovery_hour": "12", "discovery_minute": "0",
+                "discovery_ampm": "AM", "sync_interval_hours": "24", "sync_hour": "12", "sync_minute": "15",
+                "sync_ampm": "AM", **overrides}
+
+    def test_the_organization_token_is_encrypted_write_only_and_never_rendered(self):
+        self.client.force_login(self.admin)
+        created = self.client.post(reverse("pro_connectors_upstream_new", kwargs={"key": "cobalt"}),
+                                   self.form_data(secret_2=BETA_TOKEN))
+        self.assertEqual(created.status_code, 302)
+        connector = UpstreamConnector.objects.get(connector_key="cobalt")
+        self.assertNotIn(BETA_TOKEN, connector.secret_2)
+        self.assertEqual(prepare_for_view(connector.secret_2), BETA_TOKEN)
+        self.assertNotIn(BETA_TOKEN, json.dumps(connector.options))
+        edit_url = reverse("pro_connectors_upstream_edit", kwargs={"cid": connector.id})
+        page_ = self.client.get(edit_url)
+        self.assertNotContains(page_, BETA_TOKEN)
+        self.assertNotContains(page_, connector.secret_2)
+        self.assertEqual(str(page_.context["form"].fields["secret_2"].help_text),
+                         "An Organization Token is stored. Leave this empty to keep it, or tick All organizations "
+                         "to remove it.")
+        # A new connector left blank syncs every organization, as on Pro
+        blank = self.client.post(reverse("pro_connectors_upstream_new", kwargs={"key": "cobalt"}),
+                                 self.form_data(label="Every org"))
+        self.assertEqual(blank.status_code, 302)
+        every = UpstreamConnector.objects.get(label="Every org")
+        self.assertEqual((every.secret_2, every.options), ("", {"all_organizations": True}))
+
+    def test_the_pin_is_the_organization_whose_token_matches(self):
+        connector = self.make_cobalt(secret_2=BETA_TOKEN)
+        fake = CobaltFake([orgs(), *beta_assets()])
+        op = self.run_operation(connector, OperationType.DISCOVER, fake)
+        self.assertEqual(op.status, OperationStatus.SUCCESS, op.errors)
+        self.assertEqual(set(connector.records.values_list("vendor_id", flat=True)), {"as_Bet0004"})
+        self.assertEqual(fake.made[1][1]["headers"]["X-Org-Token"], BETA_TOKEN)
+        self.assertEqual(connector.records.get().attributes["ORG_ID"], BETA)
+
+    def test_all_organizations_removes_the_stored_token(self):
+        connector = self.make_cobalt(secret_2=BETA_TOKEN)
+        self.client.force_login(self.admin)
+        url = reverse("pro_connectors_upstream_edit", kwargs={"cid": connector.id})
+        both = self.client.post(url, self.form_data(secret="", secret_2=ALPHA_TOKEN, secret_2__all="on"))  # noqa: S106
+        self.assertEqual(both.status_code, 200)
+        self.assertIn("secret_2", both.context["form"].errors)
+        cleared = self.client.post(url, self.form_data(secret="", secret_2__all="on"))  # noqa: S106
+        self.assertEqual(cleared.status_code, 302)
+        connector.refresh_from_db()
+        self.assertEqual((connector.secret_2, connector.options), ("", {"all_organizations": True}))
+        op = self.run_operation(connector, OperationType.DISCOVER, CobaltFake([orgs(), *alpha_assets(),
+                                                                               *beta_assets()]))
+        self.assertEqual(op.status, OperationStatus.SUCCESS, op.errors)
+        self.assertEqual(connector.records.count(), 4)
+
+    def test_moving_to_another_host_needs_both_secrets_again(self):
+        connector = self.make_cobalt(secret_2=BETA_TOKEN)
+        self.client.force_login(self.admin)
+        url = reverse("pro_connectors_upstream_edit", kwargs={"cid": connector.id})
+        moved = self.form_data(location="https://api.us.cobalt.io", secret=TOKEN + "x")
+        refused = self.client.post(url, moved)
+        self.assertEqual(refused.status_code, 200)
+        self.assertEqual(refused.context["form"].errors["secret_2"],
+                         ["Enter the Organization Token again to send it to a different location host."])
+        connector.refresh_from_db()
+        self.assertEqual(connector.location, API)
+        saved = self.client.post(url, {**moved, "secret_2": BETA_TOKEN + "y"})
+        self.assertEqual(saved.status_code, 302)
+        connector.refresh_from_db()
+        self.assertEqual((connector.location, prepare_for_view(connector.secret_2)),
+                         ("https://api.us.cobalt.io", BETA_TOKEN + "y"))
+
+    def test_a_connector_pinned_by_organization_id_must_choose_again(self):
+        """Saved by this fork between 2026-12-09 and 2026-12-10 with an Organization ID: its pin has no token."""
+        connector = self.make_cobalt()
+        UpstreamConnector.objects.filter(pk=connector.pk).update(options={"organization_id": ALPHA})
+        connector.refresh_from_db()
+        fake = CobaltFake([])
+        op = self.run_operation(connector, OperationType.DISCOVER, fake)
+        self.assertEqual(op.status, OperationStatus.FAILED)
+        self.assertTrue(op.errors[0].endswith(NO_ORG_CHOICE), op.errors)
+        self.assertEqual(fake.made, [])
+        self.assertIn("secret_2__all", UpstreamConnectorForm(
+            connector=connector, spec=get_spec("cobalt"), user=self.admin).fields)
+
+    def test_the_organization_token_never_leaves_in_errors_or_logs(self):
+        connector = self.make_cobalt(secret_2=ALPHA_TOKEN)
+        self.mapped(connector)
+        stop = keep_logs()
+        try:
+            op = self.run_operation(connector, OperationType.SYNC, CobaltFake([
+                orgs(), *alpha_assets(page2=False),
+                get(FINDINGS, finding_params(), status=500, raw=f"bad org token {ALPHA_TOKEN}".encode(),
+                    org=ALPHA_TOKEN)]))
+        finally:
+            logged, _records = stop()
+        self.assertEqual(op.status, OperationStatus.FAILED)
+        self.assertNotIn(ALPHA_TOKEN, json.dumps([op.errors, op.warnings, op.summary]) + logged)
+        redacted, changed = redact_text(f"X-Org-Token: {ALPHA_TOKEN}")
+        self.assertTrue(changed)
+        self.assertNotIn(ALPHA_TOKEN, redacted)

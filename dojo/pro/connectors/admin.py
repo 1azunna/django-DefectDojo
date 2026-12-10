@@ -19,10 +19,10 @@ from dojo.pro.connectors.models import (
 
 @admin.register(UpstreamConnector)
 class UpstreamConnectorAdmin(admin.ModelAdmin):
-    # The encrypted secret is not editable and never listed; it is set through the connector form only.
+    # The encrypted secrets are not editable and never listed; they are set through the connector form only.
     list_display = ("id", "connector_key", "label", "enabled", "sync_interval_hours", "updated")
     list_filter = ("connector_key", "enabled")
-    exclude = ("secret",)
+    exclude = ("secret", "secret_2")
     raw_id_fields = ("created_by",)
 
 

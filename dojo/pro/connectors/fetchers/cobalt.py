@@ -14,8 +14,11 @@ API token only) and keeps them in memory. That same request proves the token bef
 at least one organization with a usable ID and token, which Cobalt.io gives only to its members; a 401, a 403 or an
 answer with none (as a server answering a caller it does not know with empty lists would give) is TOKEN_REFUSED, so
 nothing is pulled, nothing closed, and Discover marks nothing missing. A token that is not visible ASCII of at most
-SECRET_MAX characters is refused before it is sent. The connector's optional Organization ID pins it to one
-organization; a connector saved before upstream 3.6.0 (its Organization Token was in the dropped Tool_Configuration)
+SECRET_MAX characters is refused before it is sent. As on Pro (owner decision 2026-12-10), the connector's optional
+Organization Token (its second secret, encrypted and write-only) pins it to one organization: the organization whose
+token ``GET /orgs`` lists equal to it (compared in constant time), or the run fails before anything is listed. Left
+blank, every organization the API token can access is read. A connector saved before upstream 3.6.0 (its Organization
+Token was in the dropped Tool_Configuration), or pinned by the Organization ID this fork asked for until 2026-12-10,
 runs only once that choice is saved.
 
 Every request goes through ``base.get_json`` (no redirect to another host) and only to the configured server. Listings
@@ -40,6 +43,7 @@ Retry-After are taken from the removed importer and the other connectors, not co
 """
 from __future__ import annotations
 
+import hmac
 import time
 import urllib.parse
 from typing import TYPE_CHECKING
@@ -81,13 +85,15 @@ ACCEPT = "application/vnd.cobalt.v2+json"
 ORGS_PATH = "/orgs"
 ASSETS_PATH = "/assets"
 FINDINGS_PATH = "/findings"
-ORGANIZATION_OPTION = "organization_id"
+ALL_ORGANIZATIONS_OPTION = "all_organizations"  # True: the blank Organization Token was chosen explicitly
+LEGACY_ORGANIZATION_OPTION = "organization_id"  # this fork's form until 2026-12-10: "" chose every organization
 
 TOKEN_REFUSED = _("Cobalt.io did not accept the API token. Create a new personal API token (Settings > API Tokens in "
                   "Cobalt.io) and save it on the connector.")
 RATE_LIMITED = _("Rate limit exceeded at Cobalt.io.")
-NO_ORG_CHOICE = _("Set the Organization ID on the connector's edit page (or tick All organizations for every "
+NO_ORG_CHOICE = _("Set the Organization Token on the connector's edit page (or tick All organizations for every "
                   "organization the API token can access) and save it before the connector can run.")
+UNSEEN_PIN = _("The API token cannot access the Cobalt.io organization of the Organization Token.")
 
 
 def cobalt_server(location: str) -> str:
@@ -105,13 +111,25 @@ def token_ok(secret) -> bool:
     return visible_ascii(secret, SECRET_MAX)
 
 
-def organization_choice(options: dict) -> str | None:
+def all_organizations_chosen(options: dict) -> bool:
     """
-    The stored Organization ID ("" for every organization the token can access), or None when the connector has made
-    no choice (one saved before upstream 3.6.0): it then refuses to run.
+    The connector chose every organization explicitly: saved with a blank Organization Token (or, before 2026-12-10,
+    with a blank Organization ID). A connector saved before upstream 3.6.0 has neither.
     """
-    value = (options or {}).get(ORGANIZATION_OPTION)
-    return value.strip() if isinstance(value, str) else None
+    options = options or {}
+    legacy = options.get(LEGACY_ORGANIZATION_OPTION)
+    return options.get(ALL_ORGANIZATIONS_OPTION) is True or (isinstance(legacy, str) and not legacy.strip())
+
+
+def organization_choice(org_token: str, options: dict) -> str | None:
+    """
+    The Organization Token that pins the connector, "" for every organization the API token can access, or None when
+    the connector has made no choice (one saved before upstream 3.6.0, or pinned by an Organization ID): it then
+    refuses to run.
+    """
+    if org_token:
+        return org_token
+    return "" if all_organizations_chosen(options) else None
 
 
 class MalformedResponse(FetchError):  # noqa: N818
@@ -129,6 +147,7 @@ class CobaltFetcher(Fetcher):
         super().__init__(ctx)
         self.api = cobalt_server(ctx.location)
         self._orgs: dict[str, tuple[str, str]] | None = None  # id -> (name, token), in memory only
+        self._other_org = ""  # the message for a record of another organization than the pinned one
         self._assets: list[DiscoveredRecord] | None = None
 
     def _call(self, path: str, params: dict, org_token: str | None = None):
@@ -262,13 +281,31 @@ class CobaltFetcher(Fetcher):
         self._orgs = found
         return found
 
+    def _choice(self) -> str | None:
+        return organization_choice(self.ctx.secret_2, self.ctx.options)
+
+    def _pinned_org(self, orgs: dict[str, tuple[str, str]]) -> str | None:
+        """The ID of the organization the Organization Token pins (FetchError if none matches), or None for all."""
+        pin = self._choice()
+        if not pin:
+            return None
+        if not visible_ascii(pin, ORG_TOKEN_MAX):
+            raise FetchError(UNSEEN_PIN)
+        matches = [org_id for org_id, (_name, token) in orgs.items()
+                   if hmac.compare_digest(token.encode(), pin.encode())]
+        if len(matches) != 1:
+            raise FetchError(UNSEEN_PIN)
+        return matches[0]
+
     def _organizations(self, wanted: str | None = None) -> list[tuple[str, str, str]]:
         """(id, name, token) of the organizations to read: the pinned one, ``wanted``, or all; FetchError if unseen."""
-        choice = organization_choice(self.ctx.options)
-        if choice is None:
+        if self._choice() is None:
             raise FetchError(NO_ORG_CHOICE)
         orgs = self._prove()
-        ids = [i for i in (choice, wanted) if i]
+        pinned = self._pinned_org(orgs)
+        if pinned and wanted and wanted != pinned:
+            raise FetchError(self._other_org)
+        ids = [i for i in (pinned, wanted) if i]
         for org_id in ids:
             if org_id not in orgs:
                 msg = _("The API token cannot access the Cobalt.io organization %(org)s.") % {"org": org_id}
@@ -318,13 +355,10 @@ class CobaltFetcher(Fetcher):
     def _locate(self, record: RecordView, label: str) -> tuple[str, str, str]:
         """(org id, name, token) of the organization holding the record's asset; RecordGone when none lists it."""
         asset_id = record.vendor_id.strip()
-        pinned = organization_choice(self.ctx.options)
         known = (record.attributes or {}).get("ORG_ID")
         known = known if is_cobalt_id(known) else None
-        if pinned and known and known != pinned:
-            msg = _("%(record)s belongs to another Cobalt.io organization than the connector's Organization ID.") % {
-                "record": label}
-            raise FetchError(msg)
+        self._other_org = _("%(record)s belongs to another Cobalt.io organization than the connector's Organization "
+                            "Token.") % {"record": label}
         candidates = self._organizations(known)
         for org_id, name, token in candidates:
             for found, _title, _attributes in self._assets_of(org_id, name, token):
@@ -335,7 +369,7 @@ class CobaltFetcher(Fetcher):
         raise RecordGone(msg)
 
     def fetch(self, record: RecordView, subtype: SubtypeSpec) -> Report:
-        if organization_choice(self.ctx.options) is None:
+        if self._choice() is None:
             raise FetchError(NO_ORG_CHOICE)
         asset_id = record.vendor_id.strip()
         if not is_cobalt_id(asset_id):

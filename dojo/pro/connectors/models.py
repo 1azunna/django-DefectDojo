@@ -67,6 +67,10 @@ class UpstreamConnector(models.Model):
                                      help_text=_("The catalog entry this connector was created from."))
     secret = models.TextField(blank=True, default="", editable=False,
                               help_text=_("Encrypted with dojo_crypto_encrypt; never rendered."))
+    # A second, optional secret for the tools whose form asks for one (Cobalt.io's Organization Token; owner decision
+    # 2026-12-10): encrypted the same way, write-only, never rendered, decrypted only into a run's FetchContext
+    secret_2 = models.TextField(blank=True, default="", editable=False,
+                                help_text=_("A second secret, encrypted with dojo_crypto_encrypt; never rendered."))
     options = models.JSONField(default=dict, blank=True)
     minimum_severity = models.CharField(max_length=16, choices=MINIMUM_SEVERITY_CHOICES, default="Info",
                                         verbose_name=_("Minimum Severity"))
@@ -95,6 +99,10 @@ class UpstreamConnector(models.Model):
     @property
     def has_secret(self):
         return bool(self.secret)
+
+    @property
+    def has_secret_2(self):
+        return bool(self.secret_2)
 
 
 class UpstreamRecord(models.Model):

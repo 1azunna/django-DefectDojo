@@ -60,6 +60,8 @@ class SecretSpec:
     widget: str = "password"  # password | textarea
     max_length: int = 900
     validate: str | None = None
+    # The edit form's help while a value is stored (the second secret's; the first has its own)
+    stored_help: object = ""
 
 
 @dataclass(frozen=True)
@@ -159,6 +161,14 @@ class ConnectorSpec:
     vendor_id_parts_separator: str = ""
     # The parser sets each finding's active/verified from the vendor's status: the first import does not force both on
     parser_sets_status: bool = False
+    # An optional second secret (Cobalt.io's Organization Token), encrypted on UpstreamConnector.secret_2, write-only:
+    # blank keeps a stored one. Its blank value is chosen with a box labelled secret_2_blank_choice_label, recorded as
+    # options[secret_2_blank_option] = True; secret_2_blank_chosen(options) says whether a connector chose it (None:
+    # that option alone). A connector that has neither a stored secret nor the choice is asked on its edit form.
+    secret_2: SecretSpec | None = None
+    secret_2_blank_choice_label: object = ""
+    secret_2_blank_option: str = ""
+    secret_2_blank_chosen: Callable[[dict], bool] | None = None
 
     @property
     def available(self) -> bool:
@@ -388,17 +398,27 @@ def validate_cobalt_form(cleaned: dict, user=None) -> None:
     from django.core.exceptions import ValidationError  # noqa: PLC0415
 
     from dojo.pro.connectors.fetchers.base import FetchError, https_root  # noqa: PLC0415 -- keeps registry import-light
-    from dojo.pro.connectors.parsers.cobalt import is_cobalt_id  # noqa: PLC0415 -- keeps registry import-light
 
     try:
         https_root(cleaned.get("location") or "")
     except FetchError as exc:
         raise ValidationError({"location": str(exc)}) from exc
-    organization = (cleaned.get("organization_id") or "").strip()
-    if organization and not is_cobalt_id(organization):
-        raise ValidationError({"organization_id": _("A Cobalt.io organization ID is letters, digits, _ and -, at most "
-                                                    "64 characters.")})
-    cleaned["organization_id"] = organization
+
+
+def validate_cobalt_org_token(secret: str) -> None:
+    from django.core.exceptions import ValidationError  # noqa: PLC0415
+
+    from dojo.pro.connectors.fetchers.cobalt import ORG_TOKEN_MAX, visible_ascii  # noqa: PLC0415
+
+    if not visible_ascii(secret, ORG_TOKEN_MAX):
+        raise ValidationError(_("A Cobalt.io organization token has no spaces or other characters outside visible "
+                                "ASCII, and at most 512 characters."))
+
+
+def cobalt_all_organizations(options: dict) -> bool:
+    from dojo.pro.connectors.fetchers.cobalt import all_organizations_chosen  # noqa: PLC0415 -- import-light
+
+    return all_organizations_chosen(options)
 
 
 def validate_cobalt_token(secret: str) -> None:
@@ -951,16 +971,21 @@ SUPPORTED: dict[str, ConnectorSpec] = {spec.key: spec for spec in (
         normalize_location=normalize_cobalt_location,
         validate_form="dojo.pro.connectors.registry.validate_cobalt_form",
         secret=SecretSpec(help_text=_("A Cobalt.io personal API token (Settings > API Tokens in Cobalt.io). It is sent "
-                                      "as an Authorization: Bearer header; each organization's token is read from "
-                                      "Cobalt.io on every run and never stored."),
+                                      "as an Authorization: Bearer header."),
                           validate="dojo.pro.connectors.registry.validate_cobalt_token"),
+        # Pro's form (owner decision 2026-12-10): an optional Organization Token pins the sync to one organization
+        secret_2=SecretSpec(label=_("Organization Token"),
+                            help_text=_("Optional: the token of one Cobalt.io organization, to pin the sync to it. "
+                                        "Leave blank for every organization the API token can access. Stored "
+                                        "encrypted and never shown again."),
+                            max_length=512,
+                            validate="dojo.pro.connectors.registry.validate_cobalt_org_token",
+                            stored_help=_("An Organization Token is stored. Leave this empty to keep it, or tick All "
+                                          "organizations to remove it.")),
+        secret_2_blank_choice_label=_("All organizations"),
+        secret_2_blank_option="all_organizations",  # noqa: S106 -- an options key, not a password
+        secret_2_blank_chosen=cobalt_all_organizations,
         custom_attribute_keys=("ASSET_ID", "ASSET_TITLE", "ORG_ID", "ORG_NAME"),
-        import_fields=(
-            FieldSpec("organization_id", _("Organization ID"),
-                      _("Optional: only import the assets of this Cobalt.io organization (its ID, as GET /orgs lists "
-                        "it). Leave blank for every organization the API token can access."),
-                      default="", ask_if_missing=True, blank_choice_label=_("All organizations")),
-        ),
         # "default": the key every Cobalt.io record row got before upstream 3.6.0, so those tests are reimported
         subtypes=(
             SubtypeSpec("default", _("Cobalt.io"), "Cobalt.io - Connectors Import",

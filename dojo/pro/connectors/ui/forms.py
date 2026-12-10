@@ -121,6 +121,9 @@ def blank_choice_name(field_spec) -> str:
 
 
 MISSING_OPTION_HELP = _("Not set for this connector yet: choose a value.")
+# The optional second secret (ConnectorSpec.secret_2) and the box that chooses its blank value
+SECRET_2 = "secret_2"  # noqa: S105 -- a form field name, not a password
+SECRET_2_BOX = "secret_2__all"  # noqa: S105 -- a form field name, not a password
 
 
 class UpstreamConnectorForm(forms.Form):
@@ -183,6 +186,9 @@ class UpstreamConnectorForm(forms.Form):
                     self.fields[name].disabled = True
         else:
             self.fields["secret"].help_text = sec_spec.help_text or self.fields["secret"].help_text
+
+        if spec.secret_2 is not None:
+            self._add_secret_2(spec, connector)
 
         if spec.secret_help and not sec_spec.help_text:
             self.fields["secret"].help_text = f"{self.fields['secret'].help_text} {spec.secret_help}"
@@ -271,6 +277,68 @@ class UpstreamConnectorForm(forms.Form):
         if connector is not None and not self.is_bound:
             self.initial.update(self._initial_from(connector))
         style_widgets(self)
+
+    def _secret_2_chosen(self) -> bool:
+        """The connector has chosen its second secret: one is stored, or its blank value was chosen explicitly."""
+        connector, spec = self.connector, self.spec
+        if connector is None or connector.has_secret_2:
+            return True
+        chosen = spec.secret_2_blank_chosen
+        return bool(chosen(connector.options or {})) if chosen else True
+
+    def _add_secret_2(self, spec, connector) -> None:
+        """
+        The optional second secret (SecretSpec ``spec.secret_2``): write-only like the first, never rendered, blank
+        keeps a stored one. The box ``secret_2__all`` chooses its blank value: offered to remove a stored secret, and
+        to a connector that has made no choice yet, which must then enter one or tick the box (never chosen silently).
+        """
+        s2 = spec.secret_2
+        field = forms.CharField(
+            label=s2.label, required=False, max_length=s2.max_length, strip=True, help_text=s2.help_text,
+            widget=forms.PasswordInput(render_value=False, attrs={"autocomplete": "new-password",
+                                                                  "maxlength": str(s2.max_length)}))
+        self.fields[SECRET_2] = field
+        if connector is None or not spec.secret_2_blank_choice_label:
+            return
+        box_help = ""
+        if connector.has_secret_2:
+            field.help_text = s2.stored_help or _("A value is stored. Leave this empty to keep it.")
+            box_help = _("Tick this to remove the stored value.")
+        elif not self._secret_2_chosen():
+            # Saved before the field existed (a connector from before upstream 3.6.0): ask, never assume
+            field.help_text = f"{MISSING_OPTION_HELP} {field.help_text}".strip()
+            box_help = _("Tick this, or enter a value above, to choose: the connector does not run until one is "
+                         "saved.")
+        if box_help:
+            self.fields[SECRET_2_BOX] = forms.BooleanField(label=spec.secret_2_blank_choice_label, required=False,
+                                                           initial=False, help_text=box_help)
+
+    def clean_secret_2(self):
+        value = (self.cleaned_data.get(SECRET_2) or "").strip()
+        validate = self.spec.secret_2.validate if self.spec.secret_2 is not None else None
+        if value and validate:
+            from django.utils.module_loading import import_string  # noqa: PLC0415
+            import_string(validate)(value)
+        return value
+
+    def _clean_secret_2(self, cleaned: dict) -> None:
+        if self.spec.secret_2 is None:
+            return
+        value, box = cleaned.get(SECRET_2) or "", bool(cleaned.get(SECRET_2_BOX))
+        label = self.spec.secret_2_blank_choice_label
+        if value and box:
+            self.add_error(SECRET_2, _("Enter a value or tick %(label)s, not both.") % {"label": label})
+        elif SECRET_2_BOX in self.fields and not self._secret_2_chosen() and not value and not box:
+            self.add_error(SECRET_2, _("Enter a value, or tick %(label)s.") % {"label": label})
+        location = cleaned.get("location")
+        if (self.connector is not None and self.connector.has_secret_2 and location and not value and not box
+                and _origin(location) != _origin(self.connector.location)):
+            # Like the first secret, a stored second one may not follow the connector to another host unseen
+            self.add_error(SECRET_2, _("Enter the %(label)s again to send it to a different location host.")
+                           % {"label": self.spec.secret_2.label})
+
+    def secret_2_bound_fields(self):
+        return [self[name] for name in (SECRET_2, SECRET_2_BOX) if name in self.fields]
 
     @staticmethod
     def _import_field(field_spec):
@@ -369,6 +437,7 @@ class UpstreamConnectorForm(forms.Form):
                 and _origin(location) != _origin(self.connector.location)):
             # The stored secret is write-only: it may not follow the connector to another host unseen
             self.add_error("secret", _("Enter the secret again to send it to a different location host."))
+        self._clean_secret_2(cleaned)
         for prefix, _noun in self.schedules:
             parts = [cleaned.get(f"{prefix}_{name}") for name in ("hour", "minute", "ampm")]
             if None not in parts and "" not in parts:

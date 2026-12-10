@@ -40,6 +40,7 @@ class FetchContext:
     minimum_severity: str
     session: requests.Session  # egress-checked
     deadline: float  # time.monotonic() value at which the operation budget ends
+    secret_2: str = field(default="", repr=False)  # the optional second secret, decrypted; in memory only
 
 
 @dataclass(frozen=True)
