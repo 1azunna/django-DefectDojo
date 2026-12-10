@@ -954,6 +954,23 @@ class SonarQubeServerVersionTest(SonarQubeWorldMixin, DojoTestCase):
         self.assertEqual(set(self.findings(product)), {"mock-issue-0001", "mock-issue-0002", "mock-issue-0003",
                                                        "hotspot:mock-hotspot-0001"})
 
+    def test_sonarcloud_searches_with_its_own_parameter_names(self):
+        """
+        Owner decision 2026-12-10 ("match Pro"; Pro's SonarQube page names no parameters, so SonarCloud's own Web
+        API decides). https://sonarcloud.io/api/webservices/list (read 2026-12-10): api/issues/search takes
+        componentKeys and organization (no "components"); api/hotspots/search takes projectKey (no "project",
+        no organization).
+        """
+        connector = self.make_sonarqube(location="https://sonarcloud.io", organization="mock-org")
+        product = self.mapped(connector)
+        cloud = "https://sonarcloud.io/api"
+        table = [dict(e, url=e["url"].replace(API, cloud)) for e in pulls(legacy=True)]
+        table[0]["params"] = {**table[0]["params"], "organization": "mock-org"}
+        table[1]["params"] = {**table[1]["params"], "organization": "mock-org"}
+        op = self.sync(connector, table, preamble=[get(f"{cloud}/users/current", None, "users_current.json")])
+        self.assert_full_pull(product)
+        self.assertEqual(op.findings_new, 4)
+
     def test_sonarqube_9_9_lts_gets_basic_token_auth_and_the_legacy_parameters(self):
         connector = self.make_sonarqube()
         op = self.run_operation(connector, OperationType.DISCOVER, SonarQubeFake(

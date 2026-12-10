@@ -18,7 +18,8 @@ sync anonymously, read empty lists and closed every finding (review fix 2026-12-
 TOKEN_REFUSED and nothing is pulled.
 Before 10.2 the searches name the project with ``componentKeys`` (issues) and ``projectKey`` (hotspots), from 10.2
 with ``components`` and ``project``; a first page that answers 400 to the current name is asked again with the legacy
-one. An item whose ``project`` is not the record's (another key, missing or null) fails the record (a server that ignored
+one. SonarQube Cloud takes ``componentKeys`` with ``organization`` (issues) and ``projectKey`` without it (hotspots),
+as its web service list documents (https://sonarcloud.io/api/webservices/list, read 2026-12-10). An item whose ``project`` is not the record's (another key, missing or null) fails the record (a server that ignored
 the project parameter). A page that fails, is not JSON or lacks its list raises,
 so the record's import never runs and nothing is closed. SonarQube answers at most 10,000 results per search; a
 larger total fails the record with a message to narrow the Security Issue Types (owner answer VC8, 2026-11-03). A 429
@@ -211,7 +212,9 @@ class SonarQubeFetcher(Fetcher):
         if self._negotiated:
             return
         self.version = self._read_version()
-        legacy = self.version is not None and self.version < CURRENT_PARAMS_SINCE
+        # SonarQube Cloud's api/issues/search takes componentKeys (no "components") and api/hotspots/search projectKey
+        # (no "project"): https://sonarcloud.io/api/webservices/list, read 2026-12-10 (owner decision 2026-12-10)
+        legacy = is_sonarcloud(self.server) or (self.version is not None and self.version < CURRENT_PARAMS_SINCE)
         self.legacy = {"issues": legacy, "hotspots": legacy}
         old = self.version is not None and self.version < BEARER_SINCE
         schemes = ("basic",) if old else ("bearer", "basic")
@@ -363,7 +366,8 @@ class SonarQubeFetcher(Fetcher):
                     self._check_key(issue, "issue")
                     buffer.add_json_item({**issue, "dd_kind": "issue", "dd_server": self.server})
             if HOTSPOT in types:
-                params = {"status": "TO_REVIEW", **org}
+                # SonarQube Cloud's api/hotspots/search has no organization parameter (the project key is enough)
+                params = {"status": "TO_REVIEW", **({} if is_sonarcloud(self.server) else org)}
                 for hotspot in self._search("hotspots", HOTSPOT_PROJECT_PARAM, record, params, label):
                     self._check_key(hotspot, "hotspot")
                     buffer.add_json_item({**hotspot, "dd_kind": "hotspot", "dd_server": self.server})
