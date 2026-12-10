@@ -790,6 +790,33 @@ RBAC switch-over (answers to the RBAC build plan, 2026-11-20):
   rule authors choose the topic, and the connection's IAM policy (`sns:Publish` on the intended topic ARNs, as the
   form recommends) limits where it can publish. No code change.
 
+## Owner answers (2026-12-10)
+
+- **The five rebuilt connectors match Pro's current capabilities.** "Just match current capabilities in the Pro
+  version." Each open question takes Pro's documented behaviour (https://docs.defectdojo.com/connectors/toolreference/
+  `edgescan/`, `cobalt_io/`, `bugcrowd/`, `black_duck/`, `sonarqube/`, read 2026-12-10; `cobalt/` and `blackduck/`
+  answer 404). Where Pro's behaviour cannot be determined the fork keeps what it built, recorded as "Pro behaviour not
+  determinable" in connectors-import.md. No Pro demo capture: its sign-in is a POST, which a read-only capture aborts.
+  - Edgescan: no Opened After option (removed; a stored date is ignored and dropped on the next save; no Any date
+    gate). Login proof kept (non-empty asset listing). Locations: not determinable, kept in the description. Review
+    tidy-ups built (a failed listing forgets its asset IDs; 401 says what 403 says; odd multi-asset keys and a second
+    key tested).
+  - Cobalt.io: Pro's optional Organization Token replaces the Organization ID field. It is a second secret, encrypted
+    and write-only (`UpstreamConnector.secret_2`, migration `pro_connectors` 0016, rollback target 0015); blank keeps
+    it, All organizations removes it, a move to another host needs both secrets again; the run pins the organization
+    whose `GET /orgs` token matches. Affected targets as endpoints and the wont_fix / duplicate mapping: not
+    determinable, kept (set on the parsed finding, applied by the OSS importer only).
+  - Bugcrowd: Informational and Not Applicable follow Pro's table on import; a submission imported open that turns
+    one of them closes only through the reimport, once the state is left out of Submission States (Pro's documented
+    rule); the transition itself is not determinable. Location editable (Pro: "Enter https://api.bugcrowd.com in the
+    Location field"). Bug URL as an endpoint: not determinable, kept in the description.
+  - Black Duck: REMEDIATION_COMPLETE / PATCHED / MITIGATED / IGNORED components are imported (Pro imports "each
+    vulnerable BOM component"). The first native sync's re-creation of findings whose severity changed is accepted
+    (Pro documents no migration). Pro has no version-pinned records: a pre-3.6.0 version record is skipped by a sync
+    while the project record maps to the same asset.
+  - SonarCloud: issues by `componentKeys` with `organization`, hotspots by `projectKey` without it, as
+    https://sonarcloud.io/api/webservices/list documents (Pro's page names no parameters).
+
 ## Owner answers (2026-12-09)
 
 - **No OSS Support page in the fork.** The `support` route, view, template (`dojo/templates/dojo/support.html`), its

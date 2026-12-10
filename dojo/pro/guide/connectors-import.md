@@ -1009,7 +1009,16 @@ Pro's Location format, Security Issue Types with hotspots as a choice, record at
 - Not built: rule descriptions (`api/rules/show`, one request per rule; the description carries the message, rule,
   type, status, impacts and tags instead), branches and pull requests (main branch only), and a separate "Test
   Connection" button (upstream connectors have none; Discover's credential check runs in Celery).
-- Tests: `unittests/pro/test_connectors_sonarqube.py` (24) and the changed retired-keys check in
+- Owner decision 2026-12-10 ("match current capabilities in the Pro version"), commit `fix(pro): SonarCloud
+  searches with componentKeys / projectKey, its documented parameter names (owner decision 2026-12-10)`. Pro's page
+  (https://docs.defectdojo.com/connectors/toolreference/sonarqube/, read 2026-12-10) names no API parameters, so
+  SonarCloud's own Web API decides: https://sonarcloud.io/api/webservices/list (read 2026-12-10) lists
+  `componentKeys` and `organization` on `api/issues/search` (no `components`) and `projectKey` on
+  `api/hotspots/search` (no `project`, no `organization`). SonarCloud (never version-probed) used the SonarQube 10.2+
+  names; it now sends `componentKeys` + `organization` for issues and `projectKey` alone for hotspots. SonarQube
+  Server is unchanged. Not changed: SonarCloud's `api/components/search` lists `organization`, `p`, `ps` and `q` but
+  no `qualifiers`; Discover still sends `qualifiers=TRK`. Pro demo: not captured (its sign-in is a POST, which a read-only capture aborts).
+- Tests: `unittests/pro/test_connectors_sonarqube.py` (52 test methods) and the changed retired-keys check in
   `unittests/pro/test_connectors_upstream.py`.
 
 ## Wiz connector
@@ -1845,8 +1854,8 @@ nothing is re-added.
   string of at most 64 characters; Base/Overall Score in the description only when finite numbers a float can hold (an
   integer such as 10**400 is dropped, not an OverflowError; review follow-up 2026-12-09); remediation status,
   origin and source in the description. Every remediation status is imported (Pro's page and the old importer import
-  every vulnerable component; whether to close REMEDIATION_COMPLETE / PATCHED / MITIGATED / IGNORED items is an owner
-  question). Dedupe: the Pro block in `settings.dist.py` gives "Black Duck - Connectors Import" `unique_id_from_tool`
+  every vulnerable component; REMEDIATION_COMPLETE / PATCHED / MITIGATED / IGNORED components are imported too, owner
+  decision 2026-12-10 below). Dedupe: the Pro block in `settings.dist.py` gives "Black Duck - Connectors Import" `unique_id_from_tool`
   (hash fields `unique_id_from_tool`). A component that leaves the list is mitigated by the reimport.
 - Connectors saved before 3.6.0 (`pro_connectors` 0015 kept label, location and secret; the dropped
   `Tool_Configuration` held only the authentication type "API", which the native connector does not need, so no option
@@ -1861,7 +1870,21 @@ nothing is re-added.
 - Not built: bearer renewal inside one run (the token is exchanged once per operation; the client renews 5 minutes
   before `expiresInMilliseconds`, and an expired bearer fails the record with an auth error), the matched-files and
   upgrade guidance links, and a separate Test Connection button (Discover's token exchange runs in Celery).
-- Tests: `unittests/pro/test_connectors_blackduck.py` (34) and the changed retired-keys check in
+- Owner decision 2026-12-10 ("match current capabilities in the Pro version"), commit `feat(pro): Black Duck version
+  records yield to the project record of the same asset (owner decision 2026-12-10)`. Pro's page (above, read again
+  2026-12-10) has one Record per project, imports "each vulnerable BOM component of that version" with no status
+  filter, and has no version-pinned records and no migration note.
+  - Remediated components (REMEDIATION_COMPLETE, PATCHED, MITIGATED, IGNORED): imported, as Pro imports every
+    vulnerable BOM component. No code change.
+  - First native sync of a pre-3.6.0 record: a finding whose severity changed in Black Duck is re-created once (the
+    old one mitigated) by the legacy title+severity match. Accepted; Pro documents no migration.
+  - Double import under auto-map: a pre-3.6.0 version record and the project record Discover adds, both mapped to one
+    asset, would import the project twice. Pro has no version records, so a sync skips the version record (nothing
+    fetched or imported; its old test, findings and state stay; `op.summary["skipped"]` and a warning "skipped: the
+    project's own record imports into the same asset ...") while a record of the same project with no version maps
+    to the same asset; mapped elsewhere it still syncs. `ConnectorSpec.key_2_yields_to_key_1` (Black Duck only), read
+    in `services._run_fetch_sync`. Pro demo: not captured (its sign-in is a POST, which a read-only capture aborts).
+- Tests: `unittests/pro/test_connectors_blackduck.py` (40 test methods) and the changed retired-keys check in
   `unittests/pro/test_connectors_upstream.py`.
 
 ## Bugcrowd connector
@@ -1946,7 +1969,7 @@ only; nothing is re-added.
   as it did for the old importer. Triaging submissions and ones whose `duplicate` is true are left out; Submission
   States leave the others out. A submission that leaves the list or turns Resolved, Not Reproducible or Out of Scope is
   closed by the reimport; one that turns Informational or Not Applicable after it was imported open stays open (the OSS
-  reimporter only closes on mitigated, false positive, out of scope or risk accepted; owner question). Dedupe: the Pro
+  reimporter only closes on mitigated, false positive, out of scope or risk accepted; owner decision 2026-12-10 below). Dedupe: the Pro
   block in `settings.dist.py` gives "Bugcrowd - Connectors Import" `unique_id_from_tool` (hash fields
   `unique_id_from_tool`).
 - Connectors saved before 3.6.0 (`pro_connectors` 0015 kept label, location and secret; options are empty): the edit
@@ -1960,7 +1983,18 @@ only; nothing is re-added.
 - Not built: Bug URL endpoints/locations (the old importer added the bug URL as an endpoint; here it is in the
   description only), monetary rewards and external issues, the `Bugcrowd-Version` pin, and a separate Test Connection
   button (Discover's token proof runs in Celery).
-- Tests: `unittests/pro/test_connectors_bugcrowd.py` (42) and the changed retired-keys check in
+- Owner decision 2026-12-10 ("match current capabilities in the Pro version"), commit `test(pro): Bugcrowd
+  Informational / Not Applicable follow Pro's documented mapping, closing only via reimport (owner decision
+  2026-12-10)`. Pro's page (above, read again 2026-12-10):
+  - Informational / Not Applicable: Pro's table (Informational inactive; Not Applicable inactive, severity Info) is
+    what the first import does (`test_submission_states_map_as_pro_documents`). Pro documents "When a submission moves
+    to a state outside the selection, the next sync closes its finding" and nothing for a submission imported open
+    that later turns Informational or Not Applicable (Pro behaviour not determinable): kept, closing only via the
+    reimport. It stays open until the state is left out of Submission States, when the reimport closes it
+    (`test_informational_or_not_applicable_after_import_stays_open_until_deselected`). No code change.
+  - Location: Pro says "Enter `https://api.bugcrowd.com` in the Location field", so it is editable, as built.
+  - Bug URL as an endpoint or location: Pro documents none (not determinable); kept in the description. Pro demo: not captured (its sign-in is a POST, which a read-only capture aborts).
+- Tests: `unittests/pro/test_connectors_bugcrowd.py` (50 test methods) and the changed retired-keys check in
   `unittests/pro/test_connectors_upstream.py`.
 
 ## Cobalt.io connector
@@ -1988,15 +2022,14 @@ page, no paging), `unique_id_from_tool` the finding ID. Reference for behaviour 
   runs `base.https_root`: https only, a host and a valid port, no user info, query, fragment, backslash, whitespace or
   control character). The secret is the personal API token, encrypted and write-only like every connector secret; the
   form (`validate_cobalt_token`) and the fetcher (`token_ok`, before anything is sent) accept only visible ASCII
-  0x21-0x7E, at most 900 characters, so a value never smuggles a header. Import field Organization ID
-  (`organization_id`, optional, `[A-Za-z0-9][A-Za-z0-9_-]{0,63}`, default blank = every organization). Record key
+  0x21-0x7E, at most 900 characters, so a value never smuggles a header. No import fields: the organization pin is Pro's Organization Token, a second secret (owner
+  decision 2026-12-10, below; the Organization ID field this section first described is gone). Record key
   Asset ID. Attributes `ASSET_ID`, `ASSET_TITLE`, `ORG_ID`, `ORG_NAME`. `parser_sets_status` (the first import keeps
   the parser's state mapping).
-- **Organization tokens are never stored.** Pro asks for an Organization Token; here the connector stores only the
-  organization's ID and reads every organization's token from `GET /orgs` on each run, in memory only (the framework
-  has one encrypted secret per connector, and `options` are plain JSON rendered back into the edit form). The token
-  goes only into the `X-Org-Token` header of that organization's `/assets` and `/findings` requests. Owner question
-  below.
+- **Organization Token (owner decision 2026-12-10).** As on Pro, the form asks for an optional Organization Token,
+  stored as the connector's second secret (below); every organization's token is still read from `GET /orgs` on each
+  run, in memory only, and goes only into the `X-Org-Token` header of that organization's `/assets` and `/findings`
+  requests.
 - Authentication is proven before anything is listed: `GET /orgs` (API token only, no `X-Org-Token`) must name at
   least one organization with a Cobalt.io ID and a token of 1-512 visible ASCII characters (organization tokens are
   given only to members). A 401, a 403, a malformed answer or one with none (as a server answering a caller it does
@@ -2076,8 +2109,35 @@ page, no paging), `unique_id_from_tool` the finding ID. Reference for behaviour 
 - Not built: endpoints or locations from `affected_targets` (the old importer added them; here they are in the
   description only), `last_status_update` from the log, labels, attachments, pentests as records, and a separate Test
   Connection button (Discover's token proof runs in Celery).
-- Tests: `unittests/pro/test_connectors_cobalt.py` (50, with `CobaltReviewFollowupsTest`) and the changed retired-keys check in
-  `unittests/pro/test_connectors_upstream.py`.
+- Owner decision 2026-12-10 ("match current capabilities in the Pro version"), commit `feat(pro): Cobalt.io asks for
+  Pro's Organization Token, a second encrypted write-only secret (owner decision 2026-12-10)`. Pro's page (above, read
+  again 2026-12-10): "Optionally, enter an Organization Token to pin the sync to a single organization. When left
+  blank, DefectDojo syncs every organization the personal API token can access."
+  - Form: the Organization ID field is gone; an optional Organization Token (password input, never rendered back, at
+    most 512 visible ASCII characters, `registry.validate_cobalt_org_token`) takes its place.
+  - Storage: `UpstreamConnector.secret_2` (encrypted with `dojo_crypto_encrypt`, `editable=False`, excluded from the
+    admin), migration `pro_connectors` `0016_connector_secret_2` (rollback: `migrate pro_connectors
+    0015_connector_label_location_off_tool_configuration`). Framework: `ConnectorSpec.secret_2`,
+    `secret_2_blank_choice_label`, `secret_2_blank_option`, `secret_2_blank_chosen`, `SecretSpec.stored_help`,
+    `FetchContext.secret_2` (decrypted in memory only), `UpstreamConnectorForm` fields `secret_2` and `secret_2__all`,
+    `services._save_secret_2`. Blank keeps a stored token; the "All organizations" box removes it (a token and the box
+    together are refused); a new connector saved blank syncs every organization (`options["all_organizations"]`), as
+    on Pro; moving to another host needs the API token and the Organization Token again.
+  - Run: `GET /orgs` still proves the API token first; the pin is the one organization whose listed token equals the
+    stored one (`hmac.compare_digest`); none, or more than one, fails the run before anything is listed or marked
+    missing ("The API token cannot access the Cobalt.io organization of the Organization Token."). A record of another
+    organization than the pinned one fails before any asset or finding is read ("... than the connector's
+    Organization Token.").
+  - Connectors with no choice (saved before 3.6.0) are still refused until the edit form saves a token or ticks All
+    organizations ("Set the Organization Token on the connector's edit page (or tick All organizations ...)"). Ones
+    this fork saved with a blank Organization ID keep syncing every organization; ones pinned by an Organization ID
+    must choose again (their pin has no token).
+  - Affected targets as endpoints or locations: Pro documents none (not determinable); kept in the description.
+  - States: Pro names valid_fix, wont_fix and invalid as driving the status but gives no table (not determinable for
+    wont_fix and duplicate); kept: wont_fix risk accepted, duplicate a duplicate, both set on the parsed finding and
+    applied only by the OSS importer and reimporter (no direct status write). Pro demo: not captured (its sign-in is a POST, which a read-only capture aborts).
+- Tests: `unittests/pro/test_connectors_cobalt.py` (56 test methods, with `CobaltReviewFollowupsTest` and
+  `CobaltOrganizationTokenTest`) and the changed retired-keys check in `unittests/pro/test_connectors_upstream.py`.
 
 ## Edgescan connector
 
@@ -2109,9 +2169,8 @@ vector, endpoints from `location`, tags from `asset_tags`. Reference for behavio
   backslash, whitespace or control character; a trailing `/api` is dropped by the fetcher). The secret is the API
   token, encrypted and write-only like every connector secret; the form (`validate_edgescan_token`) and the fetcher
   (`token_ok`, before anything is sent) accept only visible ASCII 0x21-0x7E, at most 900 characters, so a value never
-  smuggles a header. Import field Opened After (`opened_after`, optional, `YYYY-MM-DD` checked with
-  `date.fromisoformat`, default blank = every open vulnerability); Pro has no such option, it is kept because
-  connectors saved before 3.6.0 had it. Record key Asset ID. Attributes `ASSET_ID`, `ASSET_NAME`.
+  smuggles a header. No import fields: Pro's only option is Minimum Severity (the Opened After field this section first
+  described was removed by the owner decision 2026-12-10, below). Record key Asset ID. Attributes `ASSET_ID`, `ASSET_NAME`.
 - Authentication is proven before anything is listed or written. Edgescan's guides document no endpoint that names
   the caller (`api/v1/users.json`, which the XSOAR integration calls, is an account user listing whose permission is
   not documented), so the proof is the asset listing itself: the first `GET /api/v1/assets.json` page of the run must
@@ -2126,7 +2185,7 @@ vector, endpoints from `location`, tags from `asset_tags`. Reference for behavio
   `X-API-TOKEN: <token>` and `Accept: application/json`: `GET /api/v1/assets.json` (the proof, Discover, and the
   sync's lookup by exact ID, stopping once every asset the record names is seen) and
   `GET /api/v1/vulnerabilities.json?c[asset_id]=<id>&c[status]=open` (`c[asset_id_in]=<id>,<id>` for a record of
-  several assets; `c[date_opened_after]=<date>` when Opened After is set). Every listing sends `l` (100), `o` (the
+  several assets). Every listing sends `l` (100), `o` (the
   offset) and `s[id]=asc` (a stable order) and pages up to the listing's `total`; no link or URL in a response is
   followed. Sources (accessed 2026-12-09): Edgescan API Guide v1.3
   (https://live-cdn.edgescan.com/docs/api-guide-latest.pdf, PDF created 2019-09-17: the API root, `X-API-TOKEN`
@@ -2178,12 +2237,9 @@ vector, endpoints from `location`, tags from `asset_tags`. Reference for behavio
   (the generic key=value rule stops at a quote, comma or semicolon); a JSON `"X-API-TOKEN": "..."` pair is covered by
   the existing `"...token": "..."` rule.
 - Connectors saved before 3.6.0 (`pro_connectors` 0015 kept label, location and secret; their Opened After date was
-  in the dropped `Tool_Configuration` and is gone; options are empty): sync is refused until the choice is saved
-  ("Set Opened After on the connector's edit page (or tick Any date to import every open vulnerability) and save it
-  before the connector can sync.", nothing sent); Discover runs (the date does not narrow assets). The edit form asks
-  for it ("Not set for this connector yet: choose a value.", `FieldSpec.ask_if_missing`) and, through the new
-  `FieldSpec.blank_choice_label`, offers an "Any date" box: a blank date without the box (or a date with it) is
-  refused, so saving the form for another reason never chooses "every open vulnerability" silently. A location 0015
+  in the dropped `Tool_Configuration` and is gone; options are empty): since the owner decision 2026-12-10 (below)
+  they sync and discover as they are; the edit form asks for nothing. (Until then a sync was refused until an Opened
+  After date or an "Any date" box was saved.) A location 0015
   copied blank, or a move to another host, needs the secret again (the framework's rule). Their records keep their
   key: one asset ID, or several separated by commas (synced together into the record's one test, each looked up,
   `c[asset_id_in]`); records have no attributes until Discover. The first native sync reimports into the record's
@@ -2193,8 +2249,8 @@ vector, endpoints from `location`, tags from `asset_tags`. Reference for behavio
 - Not built: endpoints or locations from `location` (the old importer added them; here it is in the description),
   tags from `asset_tags`, `date_closed`, annotations, the vulnerability detail and definition endpoints, HTTP Basic
   authentication, and a separate Test Connection button (Discover's token proof runs in Celery).
-- Tests: `unittests/pro/test_connectors_edgescan.py` (44) and the rewritten retired-catalog check in
-  `unittests/pro/test_connectors_upstream.py`.
+- Tests: `unittests/pro/test_connectors_edgescan.py` (54 test methods since 2026-12-10) and the rewritten
+  retired-catalog check in `unittests/pro/test_connectors_upstream.py`.
 - Review follow-ups (2026-12-09), commit `fix(pro): Edgescan lists assets once per run, refuses a token revoked
   mid-run, keeps multi-asset records present (review follow-ups)`:
   - The proof holds for every asset listing, not only the run's first: each listing's first page must name a usable
@@ -2213,6 +2269,21 @@ vector, endpoints from `location`, tags from `asset_tags`. Reference for behavio
   - IDs: `parsers.edgescan.ID_MAX` is 10^12 - 1 and the fetcher's `ID_DIGITS` is derived from it (12), so Discover
     never creates a record (an asset ID of 10^12) that the sync would refuse as unusable.
   - CWE: `CWE-0` (any number of zeros) is no CWE and is left out; the finding's CWE is the first `CWE-<n>` with n > 0.
+- Owner decision 2026-12-10 ("match current capabilities in the Pro version"), commit `feat(pro): Edgescan matches
+  Pro: no Opened After option; review tidy-ups (owner decision 2026-12-10)`. Pro's page (above, read again
+  2026-12-10): Location, Secret and Minimum Severity only; "every open vulnerability on that asset is imported as a
+  finding"; no status, date or location mapping.
+  - Opened After: removed from the form and the spec (`import_fields=()`); no "Any date" gate. A date a connector
+    stored earlier (in `options["opened_after"]`) is ignored, never sent as `c[date_opened_after]`, and dropped by
+    the connector's next save.
+  - Login proof: kept (the first page of every asset listing must name a usable asset); Pro documents no other.
+  - Vulnerability locations as endpoints or locations: Pro documents none (not determinable); kept in the description.
+  - Review tidy-ups: a listing that fails part-way also forgets the asset IDs it named, so the next record lists again
+    from the first page (which proves the token again); a 401 after the proof is the token message, as a 403 is
+    (no longer "Authentication failed (401)."); a record with a non-empty second key is RecordGone with no request
+    (Edgescan records have none); regression tests for the keys "60,", "60,,61", "," and a second key (sync sends
+    nothing and the record goes MISSING; Discover never keeps them present). Pro demo: not captured (its sign-in is
+    a POST, which a read-only capture aborts).
 
 ## Later connectors
 
