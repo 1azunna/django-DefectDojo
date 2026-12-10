@@ -469,6 +469,42 @@ class BugcrowdSyncTest(BugcrowdWorldMixin, DojoTestCase):
         self.assertTrue(closed[S2].is_mitigated)
         self.assertTrue(closed[S3].is_mitigated)
 
+    def test_informational_or_not_applicable_after_import_stays_open_until_deselected(self):
+        """
+        Owner decision 2026-12-10 ("match Pro"). Pro's table maps Informational and Not Applicable to inactive on
+        import (test_submission_states_map_as_pro_documents) and documents that "when a submission moves to a state
+        outside the selection, the next sync closes its finding"; it documents nothing for a submission imported open
+        that later turns Informational or Not Applicable. Closing goes through the reimport only: the OSS reimporter
+        closes a matched finding on mitigated, false positive, out of scope or risk accepted, so such a finding stays
+        open (and keeps its severity) until the state is left out of Submission States, when the reimport closes it.
+        """
+        connector = self.make_bugcrowd()
+        product = self.mapped(connector)
+        self.full_sync(connector)
+        page1, page2 = load("submissions_page1.json"), load("submissions_page2.json")
+        page1["data"][1]["attributes"]["state"] = "informational"
+        page2["data"][0]["attributes"]["state"] = "not_applicable"
+
+        def sync():
+            return self.run_operation(connector, OperationType.SYNC, BugcrowdFake(
+                [organizations(), *lookup(), get(SUBMISSIONS, submission_params(1), page1),
+                 get(SUBMISSIONS, submission_params(2), page2)]))
+
+        op = sync()
+        self.assertEqual(op.status, OperationStatus.SUCCESS, op.errors)
+        self.assertEqual(op.findings_closed, 0)
+        self.assertEqual(set(self.findings(product, active=True)), ALL_UIDS)
+        self.assertEqual(self.findings(product)[S3].severity, "Info")  # P5 on the fixture: unchanged either way
+
+        connector.options = {**connector.options, "submission_states": [
+            s for s in ALL_STATES if s not in {"informational", "not_applicable"}]}
+        connector.save()
+        op = sync()
+        self.assertEqual(op.status, OperationStatus.SUCCESS, op.errors)
+        self.assertEqual(set(self.findings(product, active=True)), {S1})
+        closed = self.findings(product, active=False)
+        self.assertEqual({k: f.is_mitigated for k, f in closed.items()}, {S2: True, S3: True})
+
     def test_failed_page_fails_the_record_and_changes_nothing(self):
         connector = self.make_bugcrowd()
         product = self.mapped(connector)
