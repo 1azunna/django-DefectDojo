@@ -865,6 +865,47 @@ class RetiredBlackDuckConnectorTest(PinnedRulesListenerMixin, PinnedMfaClockMixi
         self.assertEqual(op.findings_new, 2)
         self.assertEqual(Finding.objects.filter(test=self.old_test, active=True).count(), 3)
 
+    def project_record(self, product):
+        record = UpstreamRecord.objects.create(connector=self.connector, vendor_id=PROJECT, vendor_name=PROJECT)
+        services.map_record(record, product=product)
+        return record
+
+    def test_a_version_record_yields_to_the_project_record_of_the_same_asset(self):
+        """
+        Owner decision 2026-12-10 ("match Pro"): Pro has one record per project, no version-pinned ones. Under
+        auto-map Discover adds the project's record, which maps to the asset the pre-3.6.0 version record already
+        imports into; both syncing would import the project's components twice into one asset. The version record
+        is skipped (its test and findings left as they are, its state unchanged) while the project record maps to
+        the same asset; one mapped elsewhere still syncs.
+        """
+        project = self.project_record(self.product)
+        op = self.run_operation(self.connector, OperationType.SYNC, BlackDuckFake(
+            [authenticate(), lookup(), *versions(), *bom()]))
+
+        self.assertEqual(op.status, OperationStatus.SUCCESS, op.errors)
+        self.assertEqual(op.records_processed, 1)
+        self.assertEqual(op.summary["skipped"], 1)
+        self.assertEqual(op.warnings, [(f"{self.record.display_name}: skipped: the project's own record imports "
+                                        "into the same asset (Black Duck records are per project, as on Pro).")])
+        self.kept.refresh_from_db()
+        self.gone.refresh_from_db()
+        self.assertEqual((self.kept.active, self.gone.active), (True, True))  # the old test untouched
+        new_test = UpstreamRecordTest.objects.get(record=project).test
+        self.assertEqual(Finding.objects.filter(test=new_test, active=True).count(), 3)
+        self.assertEqual(Finding.objects.filter(test__engagement__product=self.product, active=True).count(), 5)
+        self.record.refresh_from_db()
+        self.assertEqual(self.record.state, RecordState.GOOD)
+
+    def test_a_version_record_still_syncs_when_the_project_record_maps_elsewhere(self):
+        other = Product.objects.create(name="Alpha Service (project)", prod_type=self.prod_type, description="o")
+        self.project_record(other)
+        op = self.run_operation(self.connector, OperationType.SYNC, BlackDuckFake(
+            [authenticate(), lookup(), *versions(), *bom(), lookup(), *versions(), *bom()]))
+        self.assertEqual(op.status, OperationStatus.SUCCESS, op.errors)
+        self.assertEqual(op.records_processed, 2)
+        self.gone.refresh_from_db()
+        self.assertTrue(self.gone.is_mitigated)
+
     def test_moving_the_location_to_another_host_needs_the_secret_again(self):
         self.client.force_login(self.admin)
         url = reverse("pro_connectors_upstream_edit", kwargs={"cid": self.connector.id})

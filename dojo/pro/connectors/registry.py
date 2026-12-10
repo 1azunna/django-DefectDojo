@@ -155,6 +155,9 @@ class ConnectorSpec:
     asset_sync_help: object = _("Update the mapped assets from %(tool)s.")
     # A record with a second key (a version) stays present while Discover lists a record with its first key alone
     key_2_pins_within_key_1: bool = False
+    # A record with a second key is skipped by a sync while a record with its first key alone maps to the same asset
+    # (Black Duck: Pro has project records only; a pre-3.6.0 version record would import the project twice)
+    key_2_yields_to_key_1: bool = False
     # A record whose vendor ID joins several of the tool's IDs with this separator (Edgescan records saved before
     # upstream 3.6.0: "60,61") is present while Discover lists every part: never marked missing, and brought back
     # from missing. Discover itself only lists single IDs, so such a record is never created anew.
@@ -923,6 +926,7 @@ SUPPORTED: dict[str, ConnectorSpec] = {spec.key: spec for spec in (
                                                   "version, else the first version listed."), required=False),
         # Records saved before upstream 3.6.0 name a version; Discover lists projects only and must not drop them
         key_2_pins_within_key_1=True,
+        key_2_yields_to_key_1=True,  # owner decision 2026-12-10: no double import beside the project record
     ),
     ConnectorSpec(
         key="bugcrowd",

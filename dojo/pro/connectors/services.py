@@ -1004,6 +1004,9 @@ def _run_fetch_sync(op: UpstreamOperation, connector: UpstreamConnector, spec: C
     subtype_counts = {}
     subtypes_by_key = {st.key: st for st in spec.effective_subtypes}
     single_subtype = len(spec.effective_subtypes) == 1
+    # (first key, asset) of the records without a second key: a record with one yields to them (key_2_yields_to_key_1)
+    whole_records = ({(r.vendor_id.strip(), r.product_id) for r in records if not r.vendor_key_2.strip()}
+                     if spec.key_2_yields_to_key_1 else set())
 
     for idx, record in enumerate(records):
         if time.monotonic() > ctx.deadline:
@@ -1017,6 +1020,16 @@ def _run_fetch_sync(op: UpstreamOperation, connector: UpstreamConnector, spec: C
             kind=record.kind,
             attributes=record.attributes or {},
         )
+
+        if record.vendor_key_2.strip() and (record.vendor_id.strip(), record.product_id) in whole_records:
+            # Nothing is fetched or imported: its test and findings stay as they are, and its state is unchanged
+            skipped_count += 1
+            if op.warnings is None:
+                op.warnings = []
+            op.warnings.append(f"{record.display_name}: " + _(
+                "skipped: the project's own record imports into the same asset (%(tool)s records are per project, "
+                "as on Pro).") % {"tool": spec.display_name})
+            continue
 
         if not user_has_permission(user, record.product, Permissions.Import_Scan_Result):
             err_msg = _("%(user)s is not allowed to import findings into %(asset)s.") % {
