@@ -175,3 +175,30 @@ def source_anomalies(source):
 
 def unresolved(anomalies):
     return [anomaly for anomaly in anomalies if anomaly.status != AnomalyStatus.RESOLVED]
+
+
+def editable_ids(user, sources) -> set:
+    """
+    The ids among ``sources`` (rows ``user`` may already see) that ``user`` may acknowledge, as ``can_edit`` decides:
+    one permission check for every connector row, one query for every API import stream's asset, and the rule check
+    for each scheduled-rule row (rule rows are few: one per enabled scheduled rule).
+    """
+    sources = list(sources)
+    if not sources or not can_open(user):
+        return set()
+    connectors_ok = (any(source.kind == SourceKind.CONNECTOR for source in sources)
+                     and user_has_configuration_permission(user, CONNECTOR_CHANGE))
+    stream_products = {source.product_id for source in sources if source.kind == SourceKind.API_IMPORT}
+    editable_products = set(live(get_authorized_products(Permissions.Product_Edit, user))
+                            .filter(id__in=stream_products).values_list("id", flat=True)) if stream_products else set()
+    editable = set()
+    for source in sources:
+        if source.kind == SourceKind.CONNECTOR:
+            allowed = connectors_ok
+        elif source.kind == SourceKind.API_IMPORT:
+            allowed = source.product_id in editable_products
+        else:
+            allowed = can_edit(user, source)
+        if allowed:
+            editable.add(source.id)
+    return editable
