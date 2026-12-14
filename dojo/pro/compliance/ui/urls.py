@@ -1,5 +1,7 @@
 from django.urls import path
 
+from dojo.pro.api_routes import api_v2_routes
+from dojo.pro.compliance.api.scan_cadence import ScanCadencePolicyViewSet, ScanCadenceStatusViewSet
 from dojo.pro.compliance.ui import (
     cert_views,
     cmmc_views,
@@ -14,6 +16,9 @@ from dojo.pro.compliance.ui import (
 )
 
 urlpatterns = [
+    # Pro's /api/v2/scan_cadence_* (off the OSS v2 router: no delete_preview, and the statuses are read-only)
+    *api_v2_routes("scan_cadence_policies", ScanCadencePolicyViewSet, "scan_cadence_policies"),
+    *api_v2_routes("scan_cadence_status", ScanCadenceStatusViewSet, "scan_cadence_status"),
     path("scan-cadence", views.scan_cadence, name="pro_scan_cadence"),
     path("scan-cadence/policies/add", views.policy_add, name="pro_scan_cadence_policy_add"),
     path("scan-cadence/policies/<int:pk>", views.policy_edit, name="pro_scan_cadence_policy_edit"),
