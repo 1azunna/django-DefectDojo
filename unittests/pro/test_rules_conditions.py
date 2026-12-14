@@ -10,83 +10,91 @@ from dojo.pro.rules.conditions import ConditionError
 from unittests.dojo_test_case import DojoTestCase
 from unittests.pro.test_rules_fixtures import RulesWorldMixin, cond
 
-TODAY = timezone.localdate()
 
-MATRIX = [
-    cond("finding.title", "eq", "sql injection in login"),
-    cond("finding.title", "neq", "SQL Injection in login"),
-    cond("finding.title", "contains", "inject"),
-    cond("finding.title", "not_contains", "inject"),
-    cond("finding.title", "startswith", "sql"),
-    cond("finding.title", "endswith", "LOGIN"),
-    cond("finding.title", "in", "SQL Injection in login, Old TLS"),
-    cond("finding.title", "not_in", ["old tls"]),
-    cond("finding.file_path", "exists"),
-    cond("finding.file_path", "not_exists"),
-    cond("finding.file_path", "eq", "tests/test_app.py"),
-    cond("finding.file_path", "neq", "tests/test_app.py"),
-    cond("finding.file_path", "contains", "test"),
-    cond("finding.file_path", "not_contains", "test"),
-    cond("finding.severity", "eq", "critical"),
-    cond("finding.severity", "neq", "Critical"),
-    cond("finding.severity", "in", ["Critical", "High"]),
-    cond("finding.severity", "not_in", ["Critical", "High"]),
-    cond("finding.cvssv3_score", "gt", 7),
-    cond("finding.cvssv3_score", "gte", 9.8),
-    cond("finding.cvssv3_score", "lt", 5),
-    cond("finding.cvssv3_score", "lte", 5.3),
-    cond("finding.cvssv3_score", "eq", 9.8),
-    cond("finding.cvssv3_score", "neq", 9.8),
-    cond("finding.cvssv3_score", "in", "9.8, 5.3"),
-    cond("finding.cvssv3_score", "not_in", "9.8"),
-    cond("finding.cvssv3_score", "exists"),
-    cond("finding.cvssv3_score", "not_exists"),
-    cond("finding.cwe", "eq", 89),
-    cond("finding.known_exploited", "eq", value=True),
-    cond("finding.known_exploited", "neq", "true"),
-    cond("finding.fix_available", "eq", value=True),
-    cond("finding.fix_available", "neq", value=True),
-    cond("finding.active", "eq", "false"),
-    cond("finding.date", "older_than_days", 30),
-    cond("finding.date", "within_last_days", 7),
-    cond("finding.date", "eq", (TODAY - timedelta(days=60)).isoformat()),
-    cond("finding.date", "gt", (TODAY - timedelta(days=10)).isoformat()),
-    cond("finding.sla_expiration_date", "within_next_days", 10),
-    cond("finding.sla_expiration_date", "more_than_days_ahead", 10),
-    cond("finding.sla_expiration_date", "older_than_days", 0),
-    cond("finding.sla_expiration_date", "not_exists"),
-    cond("finding.mitigated", "within_last_days", 3),
-    cond("finding.mitigated", "older_than_days", 3),
-    cond("finding.mitigated", "eq", TODAY.isoformat()),
-    cond("finding.tags", "has", "PCI"),
-    cond("finding.tags", "not_has", "pci"),
-    cond("finding.tags", "contains", "ext"),
-    cond("finding.tags", "not_contains", "ext"),
-    cond("finding.tags", "exists"),
-    cond("finding.tags", "not_exists"),
-    cond("finding.vulnerability_ids", "has", "cve-2024-0001"),
-    cond("finding.vulnerability_ids", "not_has", "CVE-2024-0001"),
-    cond("finding.vulnerability_ids", "contains", "2024"),
-    cond("finding.vulnerability_ids", "exists"),
-    cond("finding.vulnerability_ids", "not_exists"),
-    cond("finding.risk", "eq", "Urgent"),
-    cond("finding.risk", "neq", "Urgent"),
-    cond("finding.risk", "not_exists"),
-    cond("finding.priority", "gte", 50),
-    cond("product.name", "eq", "pro asset a"),
-    cond("product.business_criticality", "eq", "very high"),
-    cond("product.internet_accessible", "eq", value=True),
-    cond("product.tags", "has", "prod"),
-    cond("product.tags", "not_exists"),
-    cond("product_type.name", "eq", "Pro PT"),
-    cond("test.scan_type", "eq", "Pro Unit Scan"),
-    cond("engagement.name", "contains", "asset b"),
-]
+def matrix(today):
+    """
+    The condition rows, built from the class's reference date (see PushdownEquivalenceTest.setUpTestData): never from
+    an import-time date, so a run that crosses midnight between import, fixtures and evaluation compares like with like.
+    """
+    return [
+        cond("finding.title", "eq", "sql injection in login"),
+        cond("finding.title", "neq", "SQL Injection in login"),
+        cond("finding.title", "contains", "inject"),
+        cond("finding.title", "not_contains", "inject"),
+        cond("finding.title", "startswith", "sql"),
+        cond("finding.title", "endswith", "LOGIN"),
+        cond("finding.title", "in", "SQL Injection in login, Old TLS"),
+        cond("finding.title", "not_in", ["old tls"]),
+        cond("finding.file_path", "exists"),
+        cond("finding.file_path", "not_exists"),
+        cond("finding.file_path", "eq", "tests/test_app.py"),
+        cond("finding.file_path", "neq", "tests/test_app.py"),
+        cond("finding.file_path", "contains", "test"),
+        cond("finding.file_path", "not_contains", "test"),
+        cond("finding.severity", "eq", "critical"),
+        cond("finding.severity", "neq", "Critical"),
+        cond("finding.severity", "in", ["Critical", "High"]),
+        cond("finding.severity", "not_in", ["Critical", "High"]),
+        cond("finding.cvssv3_score", "gt", 7),
+        cond("finding.cvssv3_score", "gte", 9.8),
+        cond("finding.cvssv3_score", "lt", 5),
+        cond("finding.cvssv3_score", "lte", 5.3),
+        cond("finding.cvssv3_score", "eq", 9.8),
+        cond("finding.cvssv3_score", "neq", 9.8),
+        cond("finding.cvssv3_score", "in", "9.8, 5.3"),
+        cond("finding.cvssv3_score", "not_in", "9.8"),
+        cond("finding.cvssv3_score", "exists"),
+        cond("finding.cvssv3_score", "not_exists"),
+        cond("finding.cwe", "eq", 89),
+        cond("finding.known_exploited", "eq", value=True),
+        cond("finding.known_exploited", "neq", "true"),
+        cond("finding.fix_available", "eq", value=True),
+        cond("finding.fix_available", "neq", value=True),
+        cond("finding.active", "eq", "false"),
+        cond("finding.date", "older_than_days", 30),
+        cond("finding.date", "within_last_days", 7),
+        cond("finding.date", "eq", (today - timedelta(days=60)).isoformat()),
+        cond("finding.date", "gt", (today - timedelta(days=10)).isoformat()),
+        cond("finding.sla_expiration_date", "within_next_days", 10),
+        cond("finding.sla_expiration_date", "more_than_days_ahead", 10),
+        cond("finding.sla_expiration_date", "older_than_days", 0),
+        cond("finding.sla_expiration_date", "not_exists"),
+        cond("finding.mitigated", "within_last_days", 3),
+        cond("finding.mitigated", "older_than_days", 3),
+        cond("finding.mitigated", "eq", today.isoformat()),
+        cond("finding.tags", "has", "PCI"),
+        cond("finding.tags", "not_has", "pci"),
+        cond("finding.tags", "contains", "ext"),
+        cond("finding.tags", "not_contains", "ext"),
+        cond("finding.tags", "exists"),
+        cond("finding.tags", "not_exists"),
+        cond("finding.vulnerability_ids", "has", "cve-2024-0001"),
+        cond("finding.vulnerability_ids", "not_has", "CVE-2024-0001"),
+        cond("finding.vulnerability_ids", "contains", "2024"),
+        cond("finding.vulnerability_ids", "exists"),
+        cond("finding.vulnerability_ids", "not_exists"),
+        cond("finding.risk", "eq", "Urgent"),
+        cond("finding.risk", "neq", "Urgent"),
+        cond("finding.risk", "not_exists"),
+        cond("finding.priority", "gte", 50),
+        cond("product.name", "eq", "pro asset a"),
+        cond("product.business_criticality", "eq", "very high"),
+        cond("product.internet_accessible", "eq", value=True),
+        cond("product.tags", "has", "prod"),
+        cond("product.tags", "not_exists"),
+        cond("product_type.name", "eq", "Pro PT"),
+        cond("test.scan_type", "eq", "Pro Unit Scan"),
+        cond("engagement.name", "contains", "asset b"),
+    ]
 
 
 class PushdownEquivalenceTest(RulesWorldMixin, DojoTestCase):
     @classmethod
     def setUpTestData(cls):
+        # One reference instant for the fixtures, the matrix and every evaluation of them.
+        cls.now = timezone.now()
+        today = timezone.localdate(cls.now)
+        cls.matrix = matrix(today)
         cls.build_world()
         cls.asset_a.tags.add("prod")
         a = cls.make_finding(cls.test_a, "Critical", title="SQL Injection in login", cvssv3_score=9.8, cwe=89,
@@ -96,12 +104,12 @@ class PushdownEquivalenceTest(RulesWorldMixin, DojoTestCase):
         b = cls.make_finding(cls.test_b, "High", title="Old TLS", cvssv3_score=5.3, file_path=None,
                              fix_available=False)
         c = cls.make_finding(cls.test_b, "Low", title="Banner", file_path="", active=False)
-        Finding.objects.filter(id=b.id).update(date=TODAY - timedelta(days=60),
-                                               sla_expiration_date=TODAY + timedelta(days=5))
-        Finding.objects.filter(id=a.id).update(sla_expiration_date=TODAY + timedelta(days=40),
-                                               mitigated=timezone.now() - timedelta(days=1))
-        Finding.objects.filter(id=c.id).update(sla_expiration_date=TODAY - timedelta(days=2),
-                                               mitigated=timezone.now() - timedelta(days=10))
+        Finding.objects.filter(id=b.id).update(date=today - timedelta(days=60),
+                                               sla_expiration_date=today + timedelta(days=5))
+        Finding.objects.filter(id=a.id).update(date=today, sla_expiration_date=today + timedelta(days=40),
+                                               mitigated=cls.now - timedelta(days=1))
+        Finding.objects.filter(id=c.id).update(date=today, sla_expiration_date=today - timedelta(days=2),
+                                               mitigated=cls.now - timedelta(days=10))
         FindingPriority.objects.create(finding=a, priority=80.0, risk="Urgent", risk_score=80, calculated_at=timezone.now())
         FindingPriority.objects.create(finding=b, priority=20.0, risk="Low", risk_score=20, calculated_at=timezone.now())
         cls.ids = [a.id, b.id, c.id]
@@ -116,17 +124,17 @@ class PushdownEquivalenceTest(RulesWorldMixin, DojoTestCase):
         return set(Finding.objects.filter(id__in=self.ids).filter(q).values_list("id", flat=True).distinct())
 
     def test_every_operator_agrees(self):
-        now = timezone.now()
-        for raw in MATRIX:
+        now = self.now
+        for raw in self.matrix:
             with self.subTest(row=raw):
                 row = conditions.normalize(raw)
                 self.assertEqual(self._python(row, now), self._sql(row, now))
 
     def test_matrix_is_meaningful(self):
         """Guard against a vacuous pass: most rows match some but not all findings."""
-        now = timezone.now()
-        partial = sum(1 for raw in MATRIX if 0 < len(self._sql(conditions.normalize(raw), now)) < len(self.ids))
-        self.assertGreater(partial, len(MATRIX) * 0.6)
+        now = self.now
+        partial = sum(1 for raw in self.matrix if 0 < len(self._sql(conditions.normalize(raw), now)) < len(self.ids))
+        self.assertGreater(partial, len(self.matrix) * 0.6)
 
     def test_mode_any_with_pattern_falls_back_to_python(self):
         rows = [conditions.normalize(cond("finding.severity", "eq", "Low")),

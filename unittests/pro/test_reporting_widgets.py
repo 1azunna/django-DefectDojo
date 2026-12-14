@@ -2,7 +2,8 @@
 import csv
 import io
 import json
-from datetime import datetime, time, timedelta
+from datetime import UTC, datetime, time, timedelta
+from unittest import mock
 
 from django.db import connection
 from django.test.utils import CaptureQueriesContext
@@ -21,8 +22,42 @@ from unittests.dojo_test_case import DojoTestCase
 from unittests.pro.query_counts import PinnedMfaClockMixin, PinnedRulesListenerMixin
 from unittests.pro.test_reporting_fixtures import ReportingWorldMixin, TempMediaMixin
 
+_real_now = timezone.now
 
-class ReportingWidgetsTest(PinnedRulesListenerMixin, PinnedMfaClockMixin, ReportingWorldMixin, TempMediaMixin, DojoTestCase):
+
+class PinnedMidWeekClockMixin:
+
+    """
+    Pins django.utils.timezone.now for the class, set-up data included, to a Wednesday noon (UTC), advancing with the
+    real clock from there. The week-bucketed widgets then never depend on the weekday or hour a run starts: on a week's
+    first day before about 01:12 UTC the AN8 fixtures' genuine MTTD of 0.0 days was the current week's only value, and
+    the "no dot on the bottom axis" check failed (a closure "yesterday" fell in the previous week).
+    """
+
+    PINNED_AT = datetime(2026, 11, 18, 12, 0, tzinfo=UTC)
+
+    @classmethod
+    def setUpClass(cls):
+        start = _real_now()
+        cls._pinned_clock = mock.patch("django.utils.timezone.now",
+                                       side_effect=lambda: cls.PINNED_AT + (_real_now() - start))
+        cls._pinned_clock.start()
+        try:
+            super().setUpClass()
+        except BaseException:
+            cls._pinned_clock.stop()
+            raise
+
+    @classmethod
+    def tearDownClass(cls):
+        try:
+            super().tearDownClass()
+        finally:
+            cls._pinned_clock.stop()
+
+
+class ReportingWidgetsTest(PinnedMidWeekClockMixin, PinnedRulesListenerMixin, PinnedMfaClockMixin, ReportingWorldMixin,
+                           TempMediaMixin, DojoTestCase):
     @classmethod
     def setUpTestData(cls):
         cls.build_reporting_world()

@@ -198,8 +198,13 @@ class SenseiAdvisorTest(SeededBehaviourSettingsMixin, PinnedRulesListenerMixin, 
         # The card says what the simulation was based on
         self.client.force_login(self.admin)
         page = self.client.get(reverse("pro_advisor_analysis", args=[analysis.id]))
-        self.assertContains(page, f"Based on {len(rows)} findings.")
-        self.assertNotContains(page, "999")
+        self.assertContains(page, f"Based on {len(rows)} findings. {changed} would change band.")
+        # None of the model-supplied numbers is shown, in the texts that would show them. (Not a page-wide "999":
+        # the session-expiry script's clock-based warningTime and reused-database ids can contain it.)
+        for supplied in ("Based on 999 findings", "999 would change band", "Low → Urgent: 999",
+                         "used by 999 assets"):
+            self.assertNotContains(page, supplied)
+        self.assertContains(page, "used by 2 assets")
 
     # -- recommendation filtering -------------------------------------------------------------
 
