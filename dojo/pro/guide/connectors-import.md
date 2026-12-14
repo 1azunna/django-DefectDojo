@@ -950,7 +950,8 @@ Pro's Location format, Security Issue Types with hotspots as a choice, record at
 - API (bearer token on every request, through `base.get_json`, so it never follows a redirect off the host):
   `GET api/users/current` (the credential check of every Discover and sync: anything but `isLoggedIn: true` is an
   AuthError; it replaced `api/authentication/validate` in the 2026-12-09 review fix below),
-  `GET api/components/search?qualifiers=TRK` (projects as records; check reuses its first page for the visible count),
+  `GET api/components/search` (projects as records, with `qualifiers=TRK` on SonarQube Server and `organization` with no
+  `qualifiers` on SonarCloud, since c953eb61c; check reuses its first page for the visible count),
   `GET api/issues/search?components=<key>&types=<selected>&resolved=false`, `GET api/hotspots/search?project=<key>&status=TO_REVIEW`,
   each paged with `p`/`ps` (500) until `paging.total`, plus `organization` when set. Sources (accessed 2026-12-08):
   https://docs.sonarsource.com/sonarqube-server/latest/extension-guide/web-api/ (bearer scheme),
@@ -1016,8 +1017,9 @@ Pro's Location format, Security Issue Types with hotspots as a choice, record at
   `componentKeys` and `organization` on `api/issues/search` (no `components`) and `projectKey` on
   `api/hotspots/search` (no `project`, no `organization`). SonarCloud (never version-probed) used the SonarQube 10.2+
   names; it now sends `componentKeys` + `organization` for issues and `projectKey` alone for hotspots. SonarQube
-  Server is unchanged. Not changed: SonarCloud's `api/components/search` lists `organization`, `p`, `ps` and `q` but
-  no `qualifiers`; Discover still sends `qualifiers=TRK`. Pro demo: not captured (its sign-in is a POST, which a read-only capture aborts).
+  Server is unchanged. SonarCloud's `api/components/search` lists `organization`, `p`, `ps` and `q` but no
+  `qualifiers`: since c953eb61c (2026-12-14) check and Discover send SonarCloud the organization and no `qualifiers`
+  (SonarQube Server still gets `qualifiers=TRK`). Pro demo: not captured (its sign-in is a POST, which a read-only capture aborts).
 - Tests: `unittests/pro/test_connectors_sonarqube.py` (52 test methods) and the changed retired-keys check in
   `unittests/pro/test_connectors_upstream.py`.
 

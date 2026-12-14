@@ -185,8 +185,8 @@ that have no page of their own are in [1.8](#18-feature-flags-without-a-page-of-
 | Settings | Notifications › Personal, System, Template | `/ui/notifications/{personal,system,template}` | — | OSS-equivalent | OSS `notifications`, `system_notifications`, `template_notifications` (nav:384-390) | — | — |
 | Settings | Operations › Audit Logs (and Legacy Audit Logs) | `/ui/audit-log/all`, `/ui/audit-log/legacy` | — | Built with deviations | governance `pro_audit_log` (governance/ui/urls.py:6-9); nav (nav:396) | identity.md:49; PROG:36 | There is no "View Legacy Audit Logs" link. OSS keeps per-object history (`action_history`) instead. |
 | Settings | Operations › Usage Logs | `/ui/usage-log/all` | — | Built with deviations | `pro_usage_log` (governance/ui/urls.py:10-12); nav (nav:398) | identity.md:322, :361 | Bulk finding deletes are not metered because upstream has no hook for them (`dojo/pro/governance/constants.py:87-88`). |
-| Settings | Operations › Scan Cadence (policies, asset status, attestation) | `/ui/scan-cadence` | `scan_cadence` | Partial | compliance `pro_scan_cadence` (compliance/ui/urls.py); nav `operations.scan_cadence`; beat `pro-scan-cadence-evaluate-hourly` | platform-settings.md:475; PROGRESS "Scan Cadence" | Page, evaluator, overdue alerts and attestation built as on the demo (deviations in PROGRESS). Missing: Pro's dashboard widget and the `/api/v2/scan_cadence_*` REST API. |
-| Settings | Operations › Ingestion Health (zero-finding anomalies against a 30-day baseline) | `/ui/settings/ingestion-health` | `ingestion_health` | Partial | ingestion `pro_ingestion_health` (ingestion/ui/urls.py); nav `operations.ingestion_health`; beat `pro-ingestion-health-check-hourly` | PROGRESS "Ingestion Health" | Page, hourly check (connectors, scheduled rules, API import streams), anomalies, acknowledgement, thresholds, alerts, Upstream link and tile message built as in Pro's docs and on the demo (deviations in PROGRESS: GET never writes, a superuser setting replaces the flag). Missing: Pro's `/api/v2/ingestion_health/*` REST API and the Ingestion Health Status dashboard widget. |
+| Settings | Operations › Scan Cadence (policies, asset status, attestation) | `/ui/scan-cadence` | `scan_cadence` | Built with deviations | compliance `pro_scan_cadence` (compliance/ui/urls.py); nav `operations.scan_cadence`; beat `pro-scan-cadence-evaluate-hourly`; REST API `compliance/api/scan_cadence.py` (mounted from compliance/ui/urls.py); widget `scan_cadence` (dashboards/widgets.py) | platform-settings.md:475; PROGRESS "Scan Cadence" | Page, evaluator, overdue alerts and attestation built as on the demo (deviations in PROGRESS). Pro's `/api/v2/scan_cadence_policies/`, `/api/v2/scan_cadence_status/` and `.../attestation/` and the dashboard widget built 2026-12-14 (PROGRESS "Scan Cadence and Ingestion Health REST APIs and dashboard widgets"; API shapes from the Pro demo's public v2 schema, the widget's payload is the fork's). |
+| Settings | Operations › Ingestion Health (zero-finding anomalies against a 30-day baseline) | `/ui/settings/ingestion-health` | `ingestion_health` | Built with deviations | ingestion `pro_ingestion_health` (ingestion/ui/urls.py); nav `operations.ingestion_health`; beat `pro-ingestion-health-check-hourly`; REST API `ingestion/api/views.py` (mounted from ingestion/ui/urls.py); widget `ingestion_health` (dashboards/widgets.py) | PROGRESS "Ingestion Health" | Page, hourly check (connectors, scheduled rules, API import streams), anomalies, acknowledgement, thresholds, alerts, Upstream link and tile message built as in Pro's docs and on the demo (deviations in PROGRESS: GET never writes, a superuser setting replaces the flag). Pro's read-only `/api/v2/ingestion_health/sources/` (list, detail, anomalies) and the Ingestion Health Status dashboard widget built 2026-12-14 (PROGRESS "Scan Cadence and Ingestion Health REST APIs and dashboard widgets"; the API's list never queues a check, and only Pro's kind, status, search and o filters). Still missing: an Ingestion Health notification type of its own and saved table views. |
 | Settings | Operations › Celery Status | `/ui/settings/celery-status` | `celery_status` | OSS-equivalent | OSS `celery_status` (nav:400), superuser | — | — |
 | Settings | License & Support › License Manager | `/ui/license` | — | Not applicable | — | — | It manages the vendor's licence and quotas. This fork has no licence. |
 | Settings | License & Support › Version Manager | `/ui/version` | — | Not applicable | — | — | It is the vendor's update channel. The fork follows upstream releases. |
@@ -264,8 +264,8 @@ as Built with deviations.
 | Status | Rows |
 |---|---|
 | Built (matches Pro) | 18 |
-| Built with deviations | 93 |
-| Partial | 3 |
+| Built with deviations | 95 |
+| Partial | 1 |
 | Locked/stub in fork | 2 |
 | Missing | 5 |
 | Not built (owner decision or feature flags excluded) | 2 |
@@ -288,7 +288,7 @@ dedup flags, which wait on an owner decision.
 | Connect | 0 | 10 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 10 |
 | Act | 3 | 10 | 0 | 1 | 0 | 0 | 0 | 0 | 1 | 15 |
 | Explore | 3 | 13 | 0 | 0 | 0 | 0 | 5 | 0 | 0 | 21 |
-| Settings | 1 | 20 | 2 | 0 | 1 | 1 | 9 | 1 | 3 | 38 |
+| Settings | 1 | 22 | 0 | 0 | 1 | 1 | 9 | 1 | 3 | 38 |
 | Off-nav, cross-cutting, flags | 4 | 18 | 0 | 0 | 4 | 1 | 5 | 0 | 1 | 33 |
 
 ---
@@ -422,10 +422,10 @@ until the 2026-12-14 audit corrections).
 
 ### P2: Platform foundations
 
-Status (audit 2026-12-14): 2.1 dropped by owner decision (Q18, IG:195); 2.2 and 2.6 done; 2.3 and 2.4 partial (pages,
-evaluators and alerts built; no REST API and no dashboard widget: `compliance/api/urls.py:5`,
-`ingestion/api/urls.py:1-3`, `dashboards/constants.py:16-34`); 2.5 Report Schedules done, Schedule Exec Pack still
-disabled (`dashboard.html:42`).
+Status (audit 2026-12-14): 2.1 dropped by owner decision (Q18, IG:195); 2.2 and 2.6 done; 2.3 and 2.4 done with
+deviations (pages, evaluators and alerts; their REST APIs and dashboard widgets were added on 2026-12-14, PROGRESS
+"Scan Cadence and Ingestion Health REST APIs and dashboard widgets"); 2.5 Report Schedules done, Schedule Exec Pack
+still disabled (`dashboard.html:42`).
 
 | # | Item | Scope | Size | Depends on | Risks | Reuse | Owner question |
 |---|---|---|---|---|---|---|---|
@@ -541,11 +541,10 @@ P8 is complete: 8.1-8.6 are all built, each with the deviations its PROGRESS row
 The previous three (1.1 Restrict Triage Engine emails, 2.3 Scan Cadence, 2.4 Ingestion Health) are built (2.3 and 2.4
 partly). Replaced by the 2026-12-14 audit with the top candidates that need no owner decision and no OSS edit:
 
-1. **Finish Scan Cadence and Ingestion Health (2.3, 2.4; M each).** Add the `/api/v2/scan_cadence_*` and
-   `/api/v2/ingestion_health/*` REST APIs and the two dashboard widgets (`compliance/api/urls.py:5`,
-   `ingestion/api/urls.py:1-3`, `dashboards/constants.py:16-34`). A v2 router entry must pass the OSS
-   `ApiEndpointMethods.test_is_defined` check or be mounted outside the router (`dojo/pro/api_routes.py`, as
-   `pro_downstream_push`, `pro_universal_parsers` and `service_users` are since 2026-12-14; the check passes).
+1. **Finish Scan Cadence and Ingestion Health (2.3, 2.4; M each).** Done 2026-12-14: the `/api/v2/scan_cadence_*`
+   and `/api/v2/ingestion_health/sources/` REST APIs (mounted outside the v2 router through `dojo/pro/api_routes.py`)
+   and the Scan Cadence and Ingestion Health Status dashboard widgets (PROGRESS "Scan Cadence and Ingestion Health
+   REST APIs and dashboard widgets").
 2. **Schedule Exec Pack and the Reporting REST API (2.5; M, then L).** Report Schedules exist, and Q23 already settles
    email delivery, so the disabled button (`dashboard.html:42`) can be enabled on the schedule engine; then the
    Reporting API including `report_schedules/` (`reporting/api/urls.py` registers nothing).
@@ -600,10 +599,10 @@ an OSS file touch; "owner" = needs an owner decision first. "Router" = a v2 rout
 
 **b. Not built and never planned (candidates)**
 
-- Scan Cadence REST API: M; router.
-- Scan Cadence dashboard widget: S-M.
-- Ingestion Health REST API: M; router.
-- Ingestion Health Status widget: S.
+- ~~Scan Cadence REST API: M; router.~~ Built 2026-12-14 (off the router, `dojo/pro/api_routes.py`).
+- ~~Scan Cadence dashboard widget: S-M.~~ Built 2026-12-14.
+- ~~Ingestion Health REST API: M; router.~~ Built 2026-12-14 (read only, off the router).
+- ~~Ingestion Health Status widget: S.~~ Built 2026-12-14.
 - Reporting REST API incl. `report_schedules/`: L; router.
 - Schedule Exec Pack (enable the button): M (Q23 covers delivery).
 - Add to Report from a widget: S.
@@ -627,8 +626,8 @@ an OSS file touch; "owner" = needs an owner decision first. "Router" = a v2 rout
 **c. Partially built (what is missing)**
 
 - Universal Parser (9.2): Add Findings integration, Columns/density/saved views, tree select, Markdown preview, revisions endpoint and diff, editing label/file type/records path: L.
-- Scan Cadence (2.3): REST API, dashboard widget: M.
-- Ingestion Health (2.4): REST API, widget, own notification type, saved views: M.
+- Scan Cadence (2.3): REST API and dashboard widget built 2026-12-14; nothing listed as missing.
+- Ingestion Health (2.4): REST API and widget built 2026-12-14; own notification type, saved views: S-M.
 - AI Inventory: 6 of 7 component kinds, AI-BOM export: L; owner (collectors, no data source).
 - AI Guardrails: Monitor/Enforce container, collectors, Redact/Ask, non-Claude agents, group scope: L; owner (Q1 scope).
 - Prompt Activity: daily chart, Agent/Host/Collector columns, Allowed events: M.

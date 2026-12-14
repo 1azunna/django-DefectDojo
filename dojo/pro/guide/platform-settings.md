@@ -594,6 +594,17 @@ profile's critical-function flag while a superuser has profiles enabled, and kee
 - The evaluator writes statuses for every in-scope asset; the views must still filter by the viewer's assets, because
   the status table itself is not scoped.
 
+**Built as (REST API and dashboard widget, 2026-12-14; PROGRESS "Scan Cadence and Ingestion Health REST APIs and
+dashboard widgets").** Pro's API, its shapes read from the Pro demo's public v2 OpenAPI schema (3.6.0):
+`/api/v2/scan_cadence_policies/` (list with `name__icontains`, create, retrieve, PUT, PATCH, delete; policy writes
+need `can_manage`, the page's rule, with the dialog's one-selector scope rule, and dispatch the policy's evaluation),
+`/api/v2/scan_cadence_status/` (list filtered by `policy`, `product`, `product_type`, `regulation`, `status`, worst
+first; retrieve) and `/api/v2/scan_cadence_status/attestation/` (GET `policy`, `start`, `end`, `format`), in
+`dojo/pro/compliance/api/scan_cadence.py`. They are mounted from `compliance/ui/urls.py` through
+`dojo/pro/api_routes.py`, not the v2 router (no delete_preview). Reads are the page's scoped queries; lists hold at
+most 100 rows. The `scan_cadence` dashboard widget counts the viewer's status rows of enabled policies per status and
+lists the most overdue; it is unavailable while no enabled policy is visible to the viewer.
+
 ## Command palette: Locations tab
 
 **Pro reference** (captured). Search mode tabs: All · Findings · Assets · Organizations · Engagements · Tests ·
