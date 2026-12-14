@@ -1,5 +1,7 @@
 from django.urls import re_path
 
+from dojo.pro.api_routes import api_v2_routes
+from dojo.pro.ingest.api.views import UniversalParserViewSet
 from dojo.pro.ingest.ui import smart_upload_views, views
 
 urlpatterns = [
@@ -19,4 +21,6 @@ urlpatterns = [
     re_path(r"^smart-upload/assignments$", smart_upload_views.host_assignments, name="pro_host_assignments"),
     re_path(r"^smart-upload/assignments/(?P<rid>\d+)/remove$", smart_upload_views.remove_host_assignment,
             name="pro_host_assignment_remove"),
+    # Token or session authenticated, off the v2 router (dojo/pro/api_routes.py)
+    *api_v2_routes("pro_universal_parsers", UniversalParserViewSet, "pro_universal_parsers_api"),
 ]

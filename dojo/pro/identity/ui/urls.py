@@ -1,5 +1,7 @@
 from django.urls import include, path
 
+from dojo.pro.api_routes import api_v2_routes
+from dojo.pro.identity.api.service_users import ServiceUserViewSet
 from dojo.pro.identity.sso import saml_views as saml_sign_in
 from dojo.pro.identity.ui import (
     access_views,
@@ -71,4 +73,6 @@ urlpatterns = [
     path("user/permission-audit/export.csv", access_views.permission_audit_export,
          name="pro_permission_audit_export"),
     path("user/permission-audit/bulk", access_views.permission_audit_bulk, name="pro_permission_audit_bulk"),
+    # Token or session authenticated, off the v2 router (dojo/pro/api_routes.py)
+    *api_v2_routes("service_users", ServiceUserViewSet, "service_users"),
 ]

@@ -1,5 +1,6 @@
 from django.urls import path
 
+from dojo.pro.connectors.api.views import DownstreamPushViewSet
 from dojo.pro.connectors.mcp import McpEndpoint
 from dojo.pro.connectors.ui import downstream_views, views
 
@@ -66,4 +67,7 @@ urlpatterns = [
     # The earlier address, kept for clients already configured with it (api/v2/ is left to DRF by the middleware)
     path("api/v2/mcp/", McpEndpoint.as_view(), name="pro_mcp_endpoint_api"),
     path("api/v2/mcp", McpEndpoint.as_view()),
+    # Push to Connector for API clients. Token or session authenticated: served under api/v2/, which the login
+    # middleware leaves to DRF. Not on the v2 router, whose endpoint tests require full CRUD for every route.
+    path("api/v2/pro_downstream_push/", DownstreamPushViewSet.as_view({"post": "create"}), name="pro_downstream_push"),
 ]
