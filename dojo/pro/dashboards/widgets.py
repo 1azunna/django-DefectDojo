@@ -25,6 +25,7 @@ from dojo.pro.dashboards.constants import (
     MAX_WINDOW_DAYS,
     MODEL_UNITS,
     MY_WORK_BUCKETS,
+    OPS_WIDGET_DEFAULT_LIMIT,
     SEVERITIES,
     STATIC_WIDGET_TYPES,
     TIME_BUCKETS,
@@ -776,6 +777,101 @@ def treemap_data(config, ctx):
 
 
 # ------------------------------------------------------------------------------------------------
+# Operations widgets: Scan Cadence, Ingestion Health Status
+# ------------------------------------------------------------------------------------------------
+
+# dd-tag modifier -> the tone the widget bars use.
+TAG_TONE = {"dd-tag--ok": "ok", "dd-tag--warn": "warn", "dd-tag--danger": "danger", "dd-tag--high": "warn",
+            "dd-tag--neutral": "neutral"}
+
+
+def _status_rows(order, counts, labels, tags, url):
+    return [{"status": str(status), "label": str(labels[status]), "count": counts[status],
+             "tone": TAG_TONE.get(tags[status], "neutral"), "url": f"{url}?status={status}"} for status in order]
+
+
+def scan_cadence_data(config, ctx):
+    """
+    Pro's Scan Cadence widget: the viewer's status rows of enabled policies, worst first, and the most overdue assets.
+    The rows are the page's (``compliance.queries.visible_statuses``: assets the viewer may view, archived ones
+    hidden, policies naming a hidden asset left out). Unavailable, not zero, while no enabled policy is visible.
+    Three queries whatever the number of assets or policies.
+    """
+    from django.urls import reverse  # noqa: PLC0415 -- kept local, as object_url
+
+    from dojo.pro.compliance import queries as cadence  # noqa: PLC0415 -- app registry
+    from dojo.pro.compliance.constants import STATUS_ORDER, STATUS_TAG, CadenceStatus  # noqa: PLC0415
+
+    limit = _limit(config, OPS_WIDGET_DEFAULT_LIMIT)
+    policies = cadence.visible_policies(ctx.user).filter(enabled=True).count()
+    if not policies:
+        raise WidgetUnavailable(_("No enabled Scan Cadence policy covers assets you can view."))
+    rows = cadence.visible_statuses(ctx.user).filter(policy__enabled=True)
+    totals = rows.aggregate(total=Count("id"), assets=Count("product_id", distinct=True),
+                            **{str(status): Count("id", filter=Q(status=status)) for status in STATUS_ORDER})
+    page = reverse("pro_scan_cadence")
+    overdue = (rows.filter(status=CadenceStatus.OVERDUE)
+               .order_by(F("overdue_since").asc(nulls_last=True), F("last_test_at").asc(nulls_first=True),
+                         "policy__name", "product__name", "id")
+               .values("product_id", "product__name", "policy_id", "policy__name", "status", "overdue_since",
+                       "last_test_at")[:limit])
+    counts = {str(status): totals[str(status)] for status in STATUS_ORDER}
+    return {
+        "counts": counts,
+        "rows": _status_rows([str(s) for s in STATUS_ORDER], counts,
+                             {str(s): CadenceStatus(s).label for s in STATUS_ORDER},
+                             {str(s): STATUS_TAG[s] for s in STATUS_ORDER}, page),
+        "total": totals["total"], "assets": totals["assets"], "policies": policies, "url": page, "limit": limit,
+        "items": [{"product_id": row["product_id"], "product_name": row["product__name"],
+                   "policy_id": row["policy_id"], "policy_name": row["policy__name"], "status": row["status"],
+                   "overdue_since": iso(row["overdue_since"]), "last_test_at": iso(row["last_test_at"]),
+                   "url": f"{page}?asset={row['product_id']}&policy={row['policy_id']}"} for row in overdue],
+    }
+
+
+def ingestion_health_data(config, ctx):
+    """
+    Pro's Ingestion Health Status widget: the viewer's sources by status, worst first, their open anomalies and the
+    sources that need attention. The sources are the page's (``ingestion.queries.visible_sources``: each kind behind
+    its own permission, API import streams only for assets the viewer may view, archived ones hidden). Unavailable,
+    not zero, without the connector view permission (the page's) or while the check is switched off. Four queries
+    whatever the number of sources.
+    """
+    from django.db.models import Sum  # noqa: PLC0415
+    from django.urls import reverse  # noqa: PLC0415
+
+    from dojo.pro.ingestion import queries as health  # noqa: PLC0415 -- app registry
+    from dojo.pro.ingestion.constants import ANOMALY_ORDER, STATUS_ORDER, STATUS_TAG, SourceKind, SourceStatus  # noqa: PLC0415
+    from dojo.pro.ingestion.models import IngestionHealthSettings  # noqa: PLC0415
+
+    limit = _limit(config, OPS_WIDGET_DEFAULT_LIMIT)
+    if not health.can_open(ctx.user):
+        raise WidgetUnavailable(_("Ingestion Health needs the connector view permission."))
+    if not IngestionHealthSettings.load().enabled:
+        raise WidgetUnavailable(_("Ingestion Health checks are switched off."))
+    sources = health.visible_sources(ctx.user)
+    totals = sources.aggregate(total=Count("id"), open=Sum("open_anomalies"),
+                               **{str(status): Count("id", filter=Q(status=status)) for status in STATUS_ORDER})
+    attention = (health.with_names(sources).filter(status__in=[str(kind) for kind in ANOMALY_ORDER])
+                 .annotate(rank=health.status_rank())
+                 .order_by("rank", F("open_anomalies").desc(), "display_name", "id")
+                 .values("id", "display_name", "kind", "status", "open_anomalies")[:limit])
+    counts = {str(status): totals[str(status)] for status in STATUS_ORDER}
+    page = reverse("pro_ingestion_health")
+    return {
+        "counts": counts,
+        "rows": _status_rows([str(s) for s in STATUS_ORDER], counts,
+                             {str(s): SourceStatus(s).label for s in STATUS_ORDER},
+                             {str(s): STATUS_TAG[s] for s in STATUS_ORDER}, page),
+        "total": totals["total"], "open_anomalies": totals["open"] or 0, "url": page, "limit": limit,
+        "items": [{"id": row["id"], "name": row["display_name"], "kind": row["kind"],
+                   "kind_label": str(SourceKind(row["kind"]).label), "status": row["status"],
+                   "status_label": str(SourceStatus(row["status"]).label), "open_anomalies": row["open_anomalies"],
+                   "url": reverse("pro_ingestion_anomalies", args=[row["id"]])} for row in attention],
+    }
+
+
+# ------------------------------------------------------------------------------------------------
 # Entry point
 # ------------------------------------------------------------------------------------------------
 
@@ -796,6 +892,8 @@ HANDLERS = {
     "recent_activity": recent_activity_data,
     "my_work": my_work_data,
     "treemap": treemap_data,
+    "scan_cadence": scan_cadence_data,
+    "ingestion_health": ingestion_health_data,
 }
 assert set(HANDLERS) | STATIC_WIDGET_TYPES == set(WIDGET_TYPES)  # noqa: S101 -- import-time consistency check
 
@@ -977,3 +1075,6 @@ def validate_config(widget_type, config):
 
     elif widget_type == "treemap":
         build_q("finding", config.get("filters") or {}, dummy)
+
+    elif widget_type in {"scan_cadence", "ingestion_health"}:
+        _limit(config, OPS_WIDGET_DEFAULT_LIMIT)

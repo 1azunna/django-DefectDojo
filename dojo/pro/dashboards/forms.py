@@ -166,6 +166,18 @@ FIELDS = {
         {"key": "refresh_interval", "label": _("Refresh interval"), "kind": "select", "default": 0,
          "choices": [(k, str(v)) for k, v in REFRESH_CHOICES]},
     ],
+    "scan_cadence": [
+        {"key": "title", "label": _("Title"), "kind": "text", "default": ""},
+        {"key": "limit", "label": _("Overdue Assets Listed"), "kind": "number", "default": 5, "min": 1, "max": 50},
+        {"key": "refresh_interval", "label": _("Refresh interval"), "kind": "select", "default": 0,
+         "choices": [(k, str(v)) for k, v in REFRESH_CHOICES]},
+    ],
+    "ingestion_health": [
+        {"key": "title", "label": _("Title"), "kind": "text", "default": ""},
+        {"key": "limit", "label": _("Sources Listed"), "kind": "number", "default": 5, "min": 1, "max": 50},
+        {"key": "refresh_interval", "label": _("Refresh interval"), "kind": "select", "default": 0,
+         "choices": [(k, str(v)) for k, v in REFRESH_CHOICES]},
+    ],
     "treemap": [
         {"key": "title", "label": _("Title"), "kind": "text", "default": ""},
         {"key": "refresh_interval", "label": _("Refresh interval"), "kind": "select", "default": 0,

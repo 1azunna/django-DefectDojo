@@ -683,6 +683,101 @@
         return [['window_days', 'scanned', 'total', 'pct']].concat(rows.map(function (r) { return [r.days, r.scanned, r.total, r.pct]; }));
     };
 
+    // Scan Cadence and Ingestion Health Status: one bar per status (worst first, each linking to the page filtered by
+    // it), then the rows needing attention. The counts are the viewer's own; "unavailable" is drawn by the caller.
+    function statusBars(body, rows, total, unit) {
+        var list = el('ol', 'dd-dash-rank__list');
+        rows.forEach(function (r) {
+            var li = el('li');
+            var row = link(r.url, 'dd-dash-rank__row');
+            row.style.gridTemplateColumns = 'minmax(6.5rem,9rem) minmax(0,1fr) 3.5rem';
+            row.appendChild(el('span', 'dd-dash-rank__label', r.label));
+            var bar = el('span', 'dd-dash-bar');
+            var fill = el('span', 'is-' + (r.tone === 'neutral' ? 'ok' : r.tone));
+            if (r.tone === 'neutral') { fill.style.opacity = '0.45'; }
+            fill.style.width = (total ? 100 * r.count / total : 0) + '%';
+            bar.appendChild(fill);
+            row.appendChild(bar);
+            row.appendChild(el('span', 'dd-dash-rank__trail', num(r.count)));
+            row.title = plural(r.count, unit, unit + 's') + ': ' + r.label;
+            li.appendChild(row);
+            list.appendChild(li);
+        });
+        body.appendChild(list);
+    }
+
+    function attentionList(body, items, render) {
+        var list = el('ul', 'dd-dash-list');
+        items.forEach(function (it) {
+            var li = el('li');
+            var a = link(it.url, 'dd-dash-list__row');
+            render(a, it);
+            li.appendChild(a);
+            list.appendChild(li);
+        });
+        body.appendChild(list);
+    }
+
+    R.scan_cadence = function (body, data) {
+        var csv = [['status', 'count']].concat((data.rows || []).map(function (r) { return [r.status, r.count]; }));
+        if (!data.total) {
+            body.appendChild(emptyState('fas fa-calendar-check', 'No asset statuses yet',
+                'The enabled policies cover none of your assets, or have not been evaluated yet.'));
+            return csv;
+        }
+        statusBars(body, data.rows || [], data.total, 'asset status');
+        if ((data.items || []).length) {
+            body.appendChild(el('p', 'dd-dash-foot', 'Most overdue'));
+            attentionList(body, data.items, function (a, it) {
+                var main = el('div', 'dd-dash-list__main');
+                var title = el('span', 'dd-dash-list__title', it.product_name);
+                title.title = it.product_name;
+                main.appendChild(title);
+                var meta = el('div', 'dd-dash-list__meta');
+                meta.appendChild(chip('Overdue', 'danger'));
+                var p = el('span', 'dd-dash-trunc', it.policy_name);
+                p.title = it.policy_name;
+                meta.appendChild(p);
+                main.appendChild(meta);
+                a.appendChild(main);
+                var when = el('time', 'dd-dash-list__side', it.last_test_at ? ageText(it.last_test_at) : 'Never scanned');
+                when.title = it.last_test_at ? 'Last qualifying scan: ' + new Date(it.last_test_at).toLocaleString() : '';
+                a.appendChild(when);
+            });
+        }
+        body.appendChild(el('p', 'dd-dash-foot', plural(data.assets, 'asset', 'assets') + ' under ' +
+            plural(data.policies, 'enabled policy', 'enabled policies')));
+        return csv;
+    };
+
+    R.ingestion_health = function (body, data) {
+        var csv = [['status', 'count']].concat((data.rows || []).map(function (r) { return [r.status, r.count]; }));
+        if (!data.total) {
+            body.appendChild(emptyState('fas fa-heart-pulse', 'No sources yet',
+                'No connector, scheduled rule or API import stream you can see has been checked.'));
+            return csv;
+        }
+        statusBars(body, data.rows || [], data.total, 'source');
+        if ((data.items || []).length) {
+            body.appendChild(el('p', 'dd-dash-foot', 'Needs attention'));
+            attentionList(body, data.items, function (a, it) {
+                var main = el('div', 'dd-dash-list__main');
+                var title = el('span', 'dd-dash-list__title', it.name);
+                title.title = it.name;
+                main.appendChild(title);
+                var meta = el('div', 'dd-dash-list__meta');
+                meta.appendChild(chip(it.status_label, it.status === 'stale' || it.status === 'auth_failed' ? 'danger' : 'warn'));
+                meta.appendChild(el('span', 'dd-dash-trunc', it.kind_label));
+                main.appendChild(meta);
+                a.appendChild(main);
+                a.appendChild(el('span', 'dd-dash-list__side', plural(it.open_anomalies, 'open anomaly', 'open anomalies')));
+            });
+        }
+        body.appendChild(el('p', 'dd-dash-foot', plural(data.total, 'source', 'sources') + ', ' +
+            plural(data.open_anomalies, 'open anomaly', 'open anomalies')));
+        return csv;
+    };
+
     R.treemap = function (body, data) {
         var box = el('div', 'dd-ins-treemap');
         body.appendChild(box);

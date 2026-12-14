@@ -31,6 +31,8 @@ WIDGET_TYPES = {
     "treemap": (_("Portfolio Treemap"), "fas fa-table-cells-large"),
     "section_break": (_("Section Break"), "fas fa-grip-lines"),
     "my_work": (_("My Work"), "fas fa-user-check"),
+    "scan_cadence": (_("Scan Cadence"), "fas fa-calendar-check"),
+    "ingestion_health": (_("Ingestion Health Status"), "fas fa-heart-pulse"),
 }
 # Widgets that render from their config alone (no data request).
 STATIC_WIDGET_TYPES = frozenset({"section_break"})
@@ -93,5 +95,9 @@ DEFAULT_SIZES = {
     "heatmap": {"w": 12, "h": 4, "min_w": 6, "min_h": 3, "max_w": 12, "max_h": 6},
     "priority_histogram": {"w": 12, "h": 4, "min_w": 6, "min_h": 3, "max_w": 12, "max_h": 8},
     "treemap": {"w": 6, "h": 5, "min_w": 4, "min_h": 3, "max_w": 12, "max_h": 10},
+    "scan_cadence": {"w": 6, "h": 5, "min_w": 4, "min_h": 4, "max_w": 12, "max_h": 8},
+    "ingestion_health": {"w": 6, "h": 5, "min_w": 4, "min_h": 4, "max_w": 12, "max_h": 8},
 }
+# Rows the Scan Cadence and Ingestion Health Status widgets list by default (at most MAX_LIMIT).
+OPS_WIDGET_DEFAULT_LIMIT = 5
 FALLBACK_SIZE = {"w": 6, "h": 5, "min_w": 3, "min_h": 3, "max_w": 12, "max_h": 8}
