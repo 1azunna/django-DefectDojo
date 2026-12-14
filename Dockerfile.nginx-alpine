@@ -24,6 +24,9 @@ RUN \
     libffi-dev \
     python3-dev \
     libpq-dev \
+    # Pro: python-ldap (requirements.txt) builds against the OpenLDAP and Cyrus SASL headers, as in Dockerfile.django-alpine
+    openldap-dev \
+    cyrus-sasl-dev \
     && \
     rm -rf /var/cache/apk/* && \
   true
