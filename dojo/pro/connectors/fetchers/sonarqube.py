@@ -317,11 +317,20 @@ class SonarQubeFetcher(Fetcher):
             raise FetchError(NEEDS_ORGANIZATION)
         return {"organization": org} if org else {}
 
+    def _project_params(self) -> dict:
+        """
+        api/components/search's parameters for the project listing. Self-hosted SonarQube is asked for projects with
+        qualifiers=TRK; SonarQube Cloud's api/components/search is the project search itself and documents only
+        organization (required), p, ps and q (https://sonarcloud.io/api/webservices/list, read 2026-12-14), so it is
+        sent the organization and no qualifiers.
+        """
+        return {**({} if is_sonarcloud(self.server) else {"qualifiers": "TRK"}), **self._org_params()}
+
     # the fetcher contract
 
     def check(self) -> CheckResult:
         self._negotiate()
-        params = {"qualifiers": "TRK", **self._org_params()}
+        params = self._project_params()
         first = self._get("/components/search", {**params, "p": 1, "ps": PAGE_SIZE})
         total = self._total(first)
         if not isinstance(first.get("components"), list) or total is None:
@@ -331,7 +340,7 @@ class SonarQubeFetcher(Fetcher):
         return CheckResult(visible=total)
 
     def discover(self) -> list[DiscoveredRecord]:
-        params = {"qualifiers": "TRK", **self._org_params()}
+        params = self._project_params()
         records = []
         # Discover runs right after check: reuse the first page check read
         first, self._first_project_page = self._first_project_page, None

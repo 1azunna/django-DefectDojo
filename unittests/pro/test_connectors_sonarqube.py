@@ -178,8 +178,9 @@ def default_preamble():
     return [server_version(), current_user()]
 
 
-def components(**extra):
-    params = {"qualifiers": "TRK", "ps": 2, **extra}
+def components(qualifiers="TRK", **extra):
+    """api/components/search: self-hosted SonarQube is sent qualifiers=TRK; SonarCloud documents no such parameter."""
+    params = {**({"qualifiers": qualifiers} if qualifiers else {}), "ps": 2, **extra}
     return [get(f"{API}/components/search", {**params, "p": 1}, "components_page1.json"),
             get(f"{API}/components/search", {**params, "p": 2}, "components_page2.json")]
 
@@ -516,9 +517,12 @@ class SonarQubeConfigurationTest(PinnedRulesListenerMixin, PinnedMfaClockMixin, 
 
         connector = self.make_sonarqube(location="https://sonarcloud.io", organization="mock-org")
         cloud = "https://sonarcloud.io/api"
-        # SonarQube Cloud is not probed for a server version: Bearer and the current parameters
+        # SonarQube Cloud is not probed for a server version: Bearer and the current parameters. Its
+        # api/components/search ("Search for projects") documents organization, p, ps and q, and no qualifiers
+        # (https://sonarcloud.io/api/webservices/list, read 2026-12-14), so none is sent.
         fake = SonarQubeFake([get(f"{cloud}/users/current", None, "users_current.json"),
-                              *[dict(e, url=e["url"].replace(API, cloud)) for e in components(organization="mock-org")]],
+                              *[dict(e, url=e["url"].replace(API, cloud))
+                                for e in components(qualifiers=None, organization="mock-org")]],
                              preamble=[])
         op = self.run_operation(connector, OperationType.DISCOVER, fake)
         self.assertEqual(op.status, OperationStatus.SUCCESS, op.errors)
