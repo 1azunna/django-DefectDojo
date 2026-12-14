@@ -2639,7 +2639,7 @@ Parser page and its Pro API. They are not registered with `dojo.tools.factory`, 
 ## Ticket Routing: Jira connectors, mappings and assignments
 
 **Status (2026-12-02): decided and built, read-only.** Owner decision 2026-12-02 (PRO-FEATURE-MAP.md "Owner answers
-(2026-12-02)", IG:183): a read-mostly Pro overview over the existing OSS `JIRA_Project` rows, one row per Jira
+(2026-12-02)", IG:189): a read-mostly Pro overview over the existing OSS `JIRA_Project` rows, one row per Jira
 instance and project key, with no second Pro-owned Jira configuration model and no writes. It replaces the Build
 below (no assignment edit form, no Pro mapping form); see "Built as" at the end of this section.
 
@@ -2768,7 +2768,7 @@ when enforced) findings.
   Ticket Template views; no keyword search, saved views or Columns picker; one page across instances instead of
   Pro's per-connector list (`?instance=` narrows it). Rows without a project key are not listed (confirmed by the
   owner 2026-12-08).
-- **Owner decisions 2026-12-08** (IG:183; PRO-FEATURE-MAP.md "Owner answers (2026-12-08)"):
+- **Owner decisions 2026-12-08** (IG:189; PRO-FEATURE-MAP.md "Owner answers (2026-12-08)"):
   - The Downstream Jira tile no longer lists up to `MAPPINGS_SHOWN = 25` mappings (the constant, the windowed
     `JIRA_Project` query and the inline table are removed). Under "N Project Configurations" and "N Linked Tickets" it
     shows "N Issue Tracker Mappings" (distinct project keys of `jira_routing.projects(user)` on that instance, one
@@ -2789,7 +2789,7 @@ when enforced) findings.
 
 ## Two-Way Sync card
 
-**Status (2026-12-02): decided and built as a status card.** Owner decision 2026-12-02 (IG:201): OSS
+**Status (2026-12-02): decided and built as a status card.** Owner decision 2026-12-02 (IG:207): OSS
 `jira_web_hook` stays the only receiver. The card shows whether the OSS webhook is enabled and links to the OSS
 settings and help; there is no toggle, no second receiver and no login-exempt path, so Build steps 2 and 4 below do
 not apply. See "Built as" at the end of this section.

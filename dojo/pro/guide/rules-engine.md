@@ -815,7 +815,7 @@ replay. The Pro connectors page lists Jira connections in `dojo/pro/connectors/d
 functions; the setup tab tells the admin to point Jira at the new URL and turn off `enable_jira_web_hook` once
 it works. Alternative: retire the OSS endpoint (an upstream behaviour change, not recommended).
 
-**Decided 2026-12-02 (IG:201): neither; OSS `jira_web_hook` stays the only receiver.** No Pro Jira receiver, no
+**Decided 2026-12-02 (IG:207): neither; OSS `jira_web_hook` stays the only receiver.** No Pro Jira receiver, no
 second webhook URL and no login-exempt path for one; the Build below is not to be done. Built as: the Two-Way Sync
 card on Ticket Routing (connectors-import.md "Two-Way Sync card", "Built as") shows whether the OSS webhook is
 enabled in System Settings and links to the OSS settings and help.
