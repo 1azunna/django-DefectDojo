@@ -151,3 +151,9 @@ BUSINESS_CRITICALITY_CHOICES = (
     ("very high", _("Very High")), ("high", _("High")), ("medium", _("Medium")), ("low", _("Low")),
     ("very low", _("Very Low")), ("none", _("None")),
 )
+
+
+# Pro's Reachability Probe (Settings > Finding Workflow) and the asset view's Exposure card need a deployed network
+# probe, which this edition does not have (Q9, PRO-FEATURE-MAP §4 "Keep locked"): the nav item is locked and the card
+# is shown unavailable, both with this reason.
+REACHABILITY_PROBE_UNAVAILABLE = _("Needs a deployed network probe, which this edition does not have.")

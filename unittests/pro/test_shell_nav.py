@@ -162,6 +162,25 @@ class ShellNavGatingTests(DojoTestCase):
         # Children of a locked group keep the tooltip but not a second LOCKED tag.
         self.assertIsNone(locked["psirt.triage.cases"]["tag"])
 
+    def test_reachability_probe_is_locked_with_its_reason_for_everyone_who_sees_finding_workflow(self):
+        # Q9 (PRO-FEATURE-MAP §4 "Keep locked"): no network probe in this edition, so Pro's Settings > Finding
+        # Workflow > Reachability Probe is a non-link with its reason, in Pro's position after Matching Configuration.
+        workflow = next(item for section in services.registry() for item in section.items
+                        if item.key == "finding_workflow")
+        keys = [child.key for child in workflow.children]
+        self.assertIn("finding_workflow.reachability_probe", keys)
+        self.assertEqual(keys.index("finding_workflow.matching_configuration") + 1,
+                         keys.index("finding_workflow.reachability_probe"))
+        for user in (self.admin, self.reader):
+            with self.subTest(user=user.username):
+                nodes = {n["key"]: n for n in _all_nodes(services.build_nav(user=user))}
+                self.assertIn("finding_workflow", nodes)
+                probe = nodes["finding_workflow.reachability_probe"]
+                self.assertEqual(("Reachability Probe", True, None, "locked"),
+                                 (probe["label"], probe["locked"], probe["href"], probe["tag"]))
+                self.assertEqual("Needs a deployed network probe, which this edition does not have.",
+                                 probe["tag_title"])
+
     def test_jira_link_follows_the_feature_flag(self):
         self.system_settings(enable_jira=False)
         self.assertNotIn("configuration.jira", _leaf_keys(services.build_nav(user=self.admin)))

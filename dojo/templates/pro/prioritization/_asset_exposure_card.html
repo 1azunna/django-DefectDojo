@@ -1,0 +1,10 @@
+{% load i18n %}{% comment %}Pro: the asset view's Exposure card, shown unavailable with its reason (Q9: Pro's Reachability Probe needs a deployed network probe, which this edition does not have). Rendered by record_custom_fields, the asset page's Pro card hook. Needs: exposure_reason, record.{% endcomment %}
+<section class="dd-card my-3" id="pro-asset-exposure" aria-labelledby="pro-asset-exposure-title-{{ record.pk }}" data-pro-card="exposure" data-pro-unavailable>
+    <div class="dd-card__header">
+        <h2 class="dd-card__title" id="pro-asset-exposure-title-{{ record.pk }}"><i class="fa-solid fa-satellite-dish" aria-hidden="true"></i> {% trans "Exposure" %}</h2>
+    </div>
+    <div class="dd-card__body">
+        <p class="m-0"><span class="dd-unavailable" title="{{ exposure_reason }}"></span> <strong>{% trans "Unavailable" %}</strong></p>
+        <p class="mt-1 mb-0 text-sm text-text-muted">{{ exposure_reason }}</p>
+    </div>
+</section>

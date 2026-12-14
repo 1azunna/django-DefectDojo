@@ -62,3 +62,4 @@
 </section>
 {% if can_edit %}<script src="{% static "dojo/js/pro/custom-fields.js" %}?v={% static_v "dojo/js/pro/custom-fields.js" %}" defer></script>{% endif %}
 {% endif %}
+{% if exposure %}{% include "pro/prioritization/_asset_exposure_card.html" %}{% endif %}

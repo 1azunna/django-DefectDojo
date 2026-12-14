@@ -32,6 +32,7 @@ from typing import TYPE_CHECKING
 
 from django.utils.translation import gettext_lazy as _
 
+from dojo.pro.prioritization.constants import REACHABILITY_PROBE_UNAVAILABLE
 from dojo.pro.shell.constants import TAG_BETA, TAG_NEW
 
 if TYPE_CHECKING:
@@ -573,6 +574,9 @@ def _settings() -> NavSection:
                     active_for=("pro_matching_tool", "pro_matching_review", "pro_matching_save"),
                     keywords=("deduplication", "hash", "hash code", "matching", "algorithm"),
                     description=_("How each tool's findings are matched for deduplication, per matching kind.")),
+            # Q9 (PRO-FEATURE-MAP §4 "Keep locked"): Pro's Reachability Probe needs a deployed network probe.
+            NavItem("finding_workflow.reachability_probe", _("Reachability Probe"), "fa-satellite-dish", locked=True,
+                    locked_title=REACHABILITY_PROBE_UNAVAILABLE),
             NavItem("finding_workflow.enrichment", _("Finding Enrichment"), "fa-lightbulb", ("pro_finding_enrichment",),
                     visible=_superuser, keywords=("epss", "kev"),
                     description=_("EPSS, KEV, and vulnerability-alias feeds that enrich imported findings.")),
