@@ -171,7 +171,7 @@ that have no page of their own are in [1.8](#18-feature-flags-without-a-page-of-
 | Settings | Finding Workflow › Dedupe Pools | `/ui/settings/dedupe-pools` | — | Built with deviations | workflow `pro_dedupe_pools` (workflow/ui/urls.py); nav `finding_workflow.dedupe_pools`; hooks `dojo/pro/workflow/dedupe.py` (the `# Pro: Dedupe Pools` block in settings.dist.py) | prioritization.md:776; IG:213 (decided); PROGRESS "Dedupe Pools" | Same Tool only (Cross Tool waits for Matching Configuration); false-positive history not widened (decided off, Owner answers 2026-11-19); no subtree/rule assignment; Apply Now and Reset External Links run in the background, one run per pool at a time, each acknowledgement once. |
 | Settings | Finding Workflow › Matching Configuration | `/ui/settings/matching-configuration` | — | Built with deviations | workflow `pro_matching_configuration` (workflow/ui/urls.py); nav `finding_workflow.matching_configuration`; hook `dojo/pro/workflow/matching.py` (the `# Pro: Matching Configuration` line in settings.dist.py) | prioritization.md:846; IG:214 (decided); PROGRESS "Matching Configuration" | Same Tool hash fields per tool, Review Impact, background rehash with Rehash Progress; algorithm read-only and Cross Tool, Reimport and Grouping cells unavailable (need owner decision / not feasible through the hooks); the global dedup algorithms (§1.8) are not built (cross-organization matching without a pool needs an owner decision); editor in a drawer instead of Pro's dialog. |
 | Settings | Finding Workflow › Finding Enrichment | `/ui/settings/finding-enrichment` | — | Built with deviations | prioritization `pro_finding_enrichment` (prioritization/ui/urls.py:18-19); nav (nav:341) | first wave | Pro's vulnerability-alias feed is missing (prioritization.md:361, OSV). |
-| Settings | Finding Workflow › Reachability Probe (and the Exposure card on the asset view) | `/ui/settings/reachability-probe` | `asset_exposure` | Missing | the fork's reachability is scanner evidence only (`api/v2/reachability/verdicts/`, prioritization/ui/urls.py:22) | none | It needs a deployed network probe. Q9. Plan-vs-code gap (audit 2026-12-14): §4 "Keep locked" says the nav item is LOCKED and the asset Exposure card shows unavailable, but neither exists (only the `psirt.*` nav items are `locked=True`; no Reachability Probe or Exposure card in `dojo/templates/pro` or the shell). Not built here; either add the locked item and card (S) or change the plan text. |
+| Settings | Finding Workflow › Reachability Probe (and the Exposure card on the asset view) | `/ui/settings/reachability-probe` | `asset_exposure` | Locked/stub in fork | nav `finding_workflow.reachability_probe` locked after Matching Configuration (shell/navigation.py); asset Exposure card `pro/prioritization/_asset_exposure_card.html`, rendered by `record_custom_fields` on asset pages; the fork's reachability is scanner evidence only (`api/v2/reachability/verdicts/`) | none | It needs a deployed network probe. Q9. The §4 "Keep locked" presentation is built (2026-12-14): the nav item is a LOCKED non-link and the Exposure card shows Unavailable, both with the reason "Needs a deployed network probe, which this edition does not have." (PROGRESS audit 2026-12-14 (d)4). |
 | Settings | Finding Workflow › Service Level Agreements (incl. Criticality to SLA mapping, risk-based SLAs) | `/ui/sla/all` | — | Built with deviations | prioritization `pro_sla_list` (prioritization/ui/urls.py), `FINDING_SLA_PERIOD_METHOD` hook (prioritization/sla.py); nav `finding_workflow.sla`; OSS `sla_config` pages stay reachable | prioritization.md:430; IG:211 (decided 2026-11-18); PROGRESS "Risk-based SLA and Criticality to SLA" | Risk-based SLAs sit behind a superuser-only switch on the page, off by default. No REST API, no SLA start policy, no VDR/PAIN fields. |
 | Settings | Finding Workflow › Framework Presets (UK Cyber Essentials, Essential Eight) | `/ui/settings/framework-presets` | `framework_presets` | Built with deviations | compliance `pro_framework_presets` `settings/framework-presets`, `pro_framework_preset_preview` `<key>`, `pro_framework_preset_apply` `<key>/apply`, `pro_framework_preset_application` `applications/<id>` (+ `/revert`; compliance/ui/urls.py); nav `finding_workflow.framework_presets` (superusers, BETA) | platform-settings.md "Framework Presets"; PROG "Framework Presets" | Q18: superuser-only, no flag. Values from the current NCSC and ASD texts (CE v3.3; E8 November 2023, three asset-class SLA configurations per level), not Pro's. Updates an existing configuration only behind a confirm step when it is the default or in use; never moves an asset. No checks, response policy, tag conventions, import/export or scopes; previews are not recorded. |
 | Settings | Finding Workflow › Remediation Center settings | `/ui/settings/remediation-center` | `remediation_center` | Built (matches Pro) | `pro_remediation_settings` (remediation/ui/urls.py:18); nav (nav:347) | first wave | — |
@@ -528,7 +528,7 @@ P8 is complete: 8.1-8.6 are all built, each with the deviations its PROGRESS row
 | Item | Presentation | Reason |
 |---|---|---|
 | PSIRT (10 pages, `mcp_psirt`) | locked, as now (nav:209-225) | A separately licensed Pro engine with outbound advisory feeds; locked on the demo too. Q15. |
-| Reachability Probe and Asset Exposure | Reachability Probe locked; the Exposure card shown unavailable with its reason | It needs a deployed network probe. Showing exposure without one would be invented. Q9. Not yet presented this way (audit 2026-12-14): no locked nav item and no Exposure card exist (§1.7 row). |
+| Reachability Probe and Asset Exposure | Reachability Probe locked; the Exposure card shown unavailable with its reason | It needs a deployed network probe. Showing exposure without one would be invented. Q9. Presented this way since 2026-12-14 (§1.7 row; PROGRESS audit 2026-12-14 (d)4). |
 | License Manager, Version Manager, Support portal, airgapped | not shown | Vendor licensing and support services. |
 | Ask Sensei and Assistant Gallery, Classic Rules, Offboarding export | not shown | Retired or legacy in Pro, or with no observable function. |
 | Tier Advisor | disabled button, as now | Q11. |
@@ -544,8 +544,8 @@ partly). Replaced by the 2026-12-14 audit with the top candidates that need no o
 1. **Finish Scan Cadence and Ingestion Health (2.3, 2.4; M each).** Add the `/api/v2/scan_cadence_*` and
    `/api/v2/ingestion_health/*` REST APIs and the two dashboard widgets (`compliance/api/urls.py:5`,
    `ingestion/api/urls.py:1-3`, `dashboards/constants.py:16-34`). A v2 router entry must pass the OSS
-   `ApiEndpointMethods.test_is_defined` check or be mounted outside the router; fix the `pro_downstream_push` entry
-   that fails that check today first (S; see [Remaining work](#remaining-work-audit-2026-12-14), defects).
+   `ApiEndpointMethods.test_is_defined` check or be mounted outside the router (`dojo/pro/api_routes.py`, as
+   `pro_downstream_push`, `pro_universal_parsers` and `service_users` are since 2026-12-14; the check passes).
 2. **Schedule Exec Pack and the Reporting REST API (2.5; M, then L).** Report Schedules exist, and Q23 already settles
    email delivery, so the disabled button (`dashboard.html:42`) can be enabled on the schedule engine; then the
    Reporting API including `report_schedules/` (`reporting/api/urls.py` registers nothing).
@@ -590,7 +590,7 @@ an OSS file touch; "owner" = needs an owner decision first. "Router" = a v2 rout
 - Package Analysis, 7.8 (Q5).
 - In-App Walkthroughs (Q26); Risk Acceptances 2.0 (Q27).
 - PSIRT and `mcp_psirt` (Q15, kept locked); Tier Advisor (Q11, disabled button).
-- Reachability Probe and Asset Exposure (Q9); the planned locked presentation is missing (defect 4 below).
+- Reachability Probe and Asset Exposure (Q9); kept locked, the Exposure card shown unavailable (built 2026-12-14).
 - Opsgenie, PagerDuty (Q14, later on demand); a second (Pro) Jira receiver (IG:207); an SNS allowed-topic list (IG:228).
 - Smart Upload endpoints/locations as routing rules (declined 2026-12-02); false-positive history across a pool (off, 2026-11-19).
 - Universal Parser on the OSS import pages and `import-scan` (IG:188); Pro binaries on External Tools (IG:193).
@@ -646,16 +646,18 @@ an OSS file touch; "owner" = needs an owner decision first. "Router" = a v2 rout
 
 **d. Known defects and open tidy-ups**
 
-1. OSS `unittests.test_apiv2_methods_and_endpoints.ApiEndpointMethods.test_is_defined` fails on dev at
-   `pro_downstream_push` (`dojo/pro/connectors/api/urls.py:5`), and masks any later router entry: S; mount it outside
-   `v2_api` (never edit the OSS test).
-2. nginx image build likely fails on `python-ldap` (`Dockerfile.nginx-alpine` build stage lacks `openldap-dev` and
-   `cyrus-sasl-dev`; checked statically only): S; OSS (`Pro:` marker), owner OK advisable.
-3. SonarCloud Discover still sends `qualifiers=TRK` (`dojo/pro/connectors/fetchers/sonarqube.py:324`, `:334`);
-   whether that is a bug is not verified: S.
-4. Reachability Probe "keep locked" presentation (locked nav item, unavailable Exposure card) not implemented: S.
-5. Unfixed flaky tests (`test_rules_conditions.py` import-time `TODAY`, `test_sensei_advisor.py` "999",
-   `test_reporting_widgets.py` AN8 on a week's first day): S each.
+1. Resolved 2026-12-14: the OSS `ApiEndpointMethods.test_is_defined` passes. `pro_downstream_push`, and the two
+   entries it masked (`pro_universal_parsers`, `service_users`), are served off `v2_api` at the same paths
+   (`dojo/pro/api_routes.py`; PROGRESS audit 2026-12-14 (d)1).
+2. Resolved 2026-12-14: the nginx build stage installs `openldap-dev` and `cyrus-sasl-dev` (`Pro:` line); `docker
+   compose build nginx` built the python-ldap wheel and the image (PROGRESS audit 2026-12-14 (d)2).
+3. Resolved 2026-12-14: SonarCloud's `api/components/search` documents no `qualifiers` (webservices list read
+   2026-12-14), so SonarCloud Discover no longer sends it; self-hosted unchanged (PROGRESS audit 2026-12-14 (d)3).
+   `connectors-import.md:1020` still describes the old behaviour (spec not edited).
+4. Resolved 2026-12-14: Reachability Probe locked in Finding Workflow, asset Exposure card unavailable with its
+   reason (PROGRESS audit 2026-12-14 (d)4).
+5. Resolved 2026-12-14 (test-only): the Rules matrix uses the class's reference instant, the Sensei check names the
+   model-supplied texts, and AN8's class clock is pinned mid-week (PROGRESS audit 2026-12-14 (d)5, Known flaky tests).
 6. Connector check-then-act race between the running-sync check and a new sync: S-M.
 7. RM6 (`FindingSerializer` `pro_priority` N+1) and `ProMultivaluedOrderingFilter`: OSS, owner (PROG:212-213).
 8. Reachability fields on the OSS finding API: OSS, owner (PROG:35).
